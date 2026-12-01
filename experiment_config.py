@@ -4,12 +4,12 @@ from pathlib import Path
 
 from sim.config import Experiment, Profile, Sources
 
-TRACE_ROOT = Path.home() / "codes" / "experiment-jetson"
+TRACE_ROOT = Path(__file__).resolve().parent / "trace"
 
 CONFIG = Experiment(
     sources=Sources(
-        token_csv=TRACE_ROOT / "20261117_swe_llm_trace_tokens/results/run_001/per_call_tokens.csv",
-        swe_batch=TRACE_ROOT / "SWE_Bench_arm64/results/20261013_memory_heavy_resource_maxiter40",
+        token_csv=TRACE_ROOT / "per_call_tokens.csv",
+        swe_batch=TRACE_ROOT,
         instances=(
             "pydata__xarray-6721",
             "scikit-learn__scikit-learn-25232",

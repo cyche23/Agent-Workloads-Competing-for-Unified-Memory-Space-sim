@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 Python 3.10 或更新版本和本地历史 trace。仿真使用标准库，可在普通主机运行。参数入口为 [experiment_config.py](experiment_config.py)，其中的 `TRACE_ROOT` 默认指向 `~/codes/experiment-jetson`。
+需要 Python 3.10 或更新版本和本地历史 trace。仿真使用标准库，可在普通主机运行。参数入口为 [experiment_config.py](experiment_config.py)，其中的 `TRACE_ROOT` 默认指向 [trace/](trace/)。
 运行单元测试
 ```bash
 python3 -m unittest discover -s tests -v
