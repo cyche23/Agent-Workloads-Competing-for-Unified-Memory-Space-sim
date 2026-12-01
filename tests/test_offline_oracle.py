@@ -1,0 +1,131 @@
+import itertools
+import unittest
+from importlib.util import find_spec
+
+from sim.config import GIB, Profile, ticks
+from sim.engine import Arrival, Policy, Simulator
+from sim.offline_experiment import OfflineOptions, prepare
+from sim.offline_oracle import BASELINE, completion_signature, forecasts, rollout, search_variant, total_flow_ns
+from sim.oracle_bound import lower_bound
+from sim.trace import Round, Trace
+
+
+def profile(capacity, **overrides):
+    values = dict(
+        dram_gib=capacity / GIB, static_gib=0, kv_bytes_per_token=1,
+        prefill_tps=(1,), decode_tps=(1,), max_batch=1, prefill_chunk_tokens=64,
+        kv_evict_s=0, tool_save_s=0, tool_write_s=0, tool_release_s=0,
+        tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
+    )
+    return Profile(**(values | overrides))
+
+
+class OfflineOracleTests(unittest.TestCase):
+    def test_program_baseline_replays_fifo_slots_and_queue_time(self):
+        arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(0, 1),))) for job_id in (4, 2, 1, 3))
+        device = profile(4)
+        logged = []
+        result = Simulator(device, Policy("program_fifo3"), arrivals, logged.append).run()
+        admits = [(row["job_id"], row["at_ns"]) for row in logged if row["event"] == "program_admit"]
+        self.assertEqual(admits, [(1, 0), (2, 0), (3, 0), (4, ticks(1))])
+        self.assertEqual(total_flow_ns(result), ticks(10))
+        self.assertEqual(result.jobs[0].times["program_wait"], ticks(1))
+        for policy in ("oracle_offline_no_prefetch", "oracle_offline"):
+            candidate, _ = rollout(device, arrivals, Policy(policy), forecasts(device, arrivals), BASELINE, collect=True)
+            self.assertEqual(completion_signature(candidate), completion_signature(result))
+
+    def test_search_prefetches_reusable_kv_during_tool_window(self):
+        trace = Trace("kv", (Round(9, 1, tool_ns=ticks(3)), Round(9, 1, prefix=9)), tool_peak=4)
+        device = profile(13, prefill_tps=(10,))
+        arrivals = (Arrival(1, trace),)
+        baseline = Simulator(device, Policy("program_fifo3"), arrivals).run()
+        events = []
+        oracle = search_variant(device, arrivals, Policy("oracle_offline"), budget=32, log=events.append).result
+        self.assertEqual(total_flow_ns(baseline) - total_flow_ns(oracle), ticks(0.9))
+        self.assertEqual(oracle.counters["kv_prefetch_hits"], 1)
+        self.assertEqual(oracle.counters["kv_prefetch_tokens"], 9)
+        self.assertEqual(oracle.jobs[0].counts["reprefill_tokens"], 0)
+        self.assertEqual(oracle.jobs[0].counts["reused_prompt_tokens"], 9)
+        self.assertLessEqual(oracle.peaks["charged_bytes"], device.capacity)
+        started = next(row for row in events if row["event"] == "prefetch_start")
+        self.assertEqual(started["kv_reserved_bytes"], 9)
+        self.assertEqual(started["tool_resident_bytes"], 4)
+        sim = Simulator(device, Policy("oracle_offline"), arrivals)
+        direct = sim.run()
+        self.assertIs(direct.jobs[0], sim.jobs[0])
+        self.assertEqual(completion_signature(direct), completion_signature(oracle))
+
+    def test_tool_waits_for_inflight_prefetch_on_shared_disk(self):
+        trace = Trace("tool", (Round(0, 1, tool_ns=ticks(1)), Round(0, 1, tool_ns=ticks(1))),
+                      tool_resident=2, tool_peak=4)
+        device = profile(8, tool_read_s=2, tool_write_s=0.2, tool_restore_s=0.4)
+        events = []
+        sim = Simulator(device, Policy("oracle_offline"), (Arrival(1, trace),), events.append)
+        job = sim.jobs[0]
+        prefetched = False
+
+        def admit():
+            nonlocal prefetched
+            sim.admit()
+            slot = job.slots["tool"]
+            if job.turn == 1 and job.phase == "gpu_wait" and slot.state == "idle":
+                sim.start_eviction(job, "tool")
+            if job.turn == 1 and job.phase == "decode" and slot.state == "evicted" and not prefetched:
+                sim.prefetch_tool(job, job.turn)
+                prefetched = True
+
+        result = sim.run(admission=admit)
+        self.assertEqual(result.jobs[0].outcome, "completed")
+        self.assertEqual(result.counters["tool_prefetch_hits"], 1)
+        self.assertEqual(job.counts["tool_restores"], 0)
+        io = [(row["direction"], row["start_ns"], row["end_ns"])
+              for row in events if row["event"] == "checkpoint_io_enqueue"]
+        self.assertEqual(len(io), 2)
+        self.assertEqual((io[0][0], io[1][0]), ("write", "read"))
+        self.assertLessEqual(io[0][2], io[1][1])
+        second_tool = next(row for row in events if row["event"] == "tool_start" and row["turn"] == 2)
+        prefetch_finish = next(row for row in events if row["event"] == "prefetch_finish")
+        self.assertEqual(second_tool["at_ns"], prefetch_finish["at_ns"])
+        self.assertTrue(any(row.get("reason") == "own_prefetch" for row in events))
+
+    def test_impossible_workload_has_no_complete_flow(self):
+        arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(2, 0),))) for job_id in range(1, 6))
+        results = prepare(profile(1), arrivals, OfflineOptions(rollouts=16, bound="analytic"))
+        self.assertEqual(results.oracle.completed, 0)
+        self.assertIsNone(results.oracle.flow)
+        self.assertTrue(all(outcome == "kv_allocation_exceeds_cap" for _, _, outcome in results.baseline))
+
+    def test_small_optimum_matches_exhaustive_program_order(self):
+        arrivals = tuple(Arrival(i, Trace(str(i), (Round(0, i),))) for i in (4, 1, 2))
+        device = profile(4)
+        exact = []
+        for order in itertools.permutations(arrivals):
+            sim = Simulator(device, Policy("program_fifo3"), arrivals)
+
+            def admit():
+                if not sim.active_programs and sim.program_queue:
+                    next_job = next(job for arrival in order for job in sim.program_queue if job.id == arrival.job_id)
+                    sim.start_program(next_job)
+                sim.admit_requests()
+
+            exact.append(total_flow_ns(sim.run(admission=admit)))
+        minimum = min(exact)
+        method = "cp-sat" if find_spec("ortools") else "analytic"
+        bound = lower_bound(device, arrivals, minimum, method=method, solve_s=2)
+        full = search_variant(device, arrivals, Policy("oracle_offline"), budget=32).result
+        self.assertEqual(minimum, ticks(11))
+        self.assertEqual(bound.lower_ns, minimum)
+        self.assertLessEqual(minimum, total_flow_ns(full))
+
+    @unittest.skipUnless(find_spec("ortools"), "requires the optional CP-SAT dependency")
+    def test_memory_relaxation_strengthens_bound(self):
+        arrivals = tuple(Arrival(i, Trace(str(i), (Round(1, 0, tool_ns=ticks(2)),), tool_peak=5))
+                         for i in (1, 2))
+        device = profile(5, kv_bytes_per_token=5)
+        result = search_variant(device, arrivals, Policy("oracle_offline"), budget=16).result
+        upper = total_flow_ns(result)
+        self.assertEqual(upper, ticks(9))
+        bound = lower_bound(device, arrivals, upper, method="cp-sat", solve_s=2)
+        self.assertLess(bound.analytic_ns, bound.lower_ns)
+        self.assertGreaterEqual(bound.lower_ns, ticks(8.7))
+        self.assertLessEqual(bound.lower_ns, upper)

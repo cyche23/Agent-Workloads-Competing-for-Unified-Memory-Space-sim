@@ -32,6 +32,31 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 - 每种动作从当前状态独立预演一次，随后按共享池规则继续。窗口默认 30 秒，可在实验配置中设置 `oracle_window_s`。预演可读取窗口内的未来到达和轨迹，遵守 DRAM、GPU 和磁盘账本。评分先比较预测失败数，再比较累计未完成时间加剩余服务时间估计。后者包括窗口末的 KV 重算和工具恢复负担。每次只执行代价最低的动作，同分优先选择共享池的动作。
 - `shared → oracle_fifo` 衡量等待与驱逐的收益，`oracle_fifo → oracle` 衡量加入准入调度的净收益。结果给出当前模型下已实现的同预算改善幅度，全局最优改善幅度仍未知。宽预算组提供容量放宽后的诊断参考。
 
+## 全轨迹 Oracle 与优化上界
+
+在项目专用 Python 环境安装 `requirements-oracle.txt` 后运行以下命令。使用 `--oracle-bound analytic` 可用标准库单独运行解析下界。
+
+```bash
+python -m sim run --config experiment_config.py --out results/offline-oracle-quick \
+  --offline-oracle --quick --oracle-rollouts 128
+python -m sim run --config experiment_config.py --out results/offline-oracle-full \
+  --offline-oracle
+```
+
+同一 workload 运行三个对照组。
+
+| 策略 | 作用 |
+| --- | --- |
+| `program_fifo3` | 复现 `program-admission-backup` 的三个程序槽位、共享池 FIFO、驻留命中直通和整块 KV 驱逐。 |
+| `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。 |
+| `oracle_offline` | 加入工具 checkpoint 预取和 KV 前缀提前重算，并将无预取组的获选调度作为候选。 |
+
+搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放选择时延最低的可行方案。工具预取走现有 FIFO 磁盘，计入恢复峰值并在恢复后只保留工具常驻量。KV 预取用空闲 GPU 重算下一轮可复用的前缀，计入预留和重算时间。需求批次仍使用既有 GPU 调度，工具执行和新 token 计算按 trace 顺序推进。`--oracle-rollouts` 默认为每个变体、每个 workload 512 次完整回放，`--oracle-workers` 控制并行 workload 数。
+
+累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。解析下界使用任务的必做依赖链及单 GPU 必做工作量。默认的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`--oracle-solve-s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
+
+完整运行对 `burst`、`staggered` 中所有并发大于 3 的 workload 进行汇总验收。两组需要完成全部任务，且 `U < B`。`comparisons.csv` 给出逐 workload 的整数纳秒结果、上下界、成功数、失败原因和利用率。`oracle_schedules.json` 与 `events.jsonl.gz` 记录获选动作及其实际回放，`status.json` 保存验收结论。替换实验 config 或 trace 后可直接使用同一命令重新生成到达、候选和下界。
+
 ## 结果
 
 | 文件 | 内容 |
@@ -63,7 +88,7 @@ python -m sim plot-memory \
   --out "${sim_run_dir}-memory"
 
 python -m sim plot-memory \
-  --run "results/sim-20261123-120246" \
+  --run "results/offline-oracle-quick" \
   --case burst/n8/seed0/fixed90 \
   --case burst/n8/seed0/shared \
   --case burst/n8/seed0/relaxed \
@@ -73,7 +98,20 @@ python -m sim plot-memory \
   --case burst/n3/seed0/fixed90 \
   --case burst/n3/seed0/shared \
   --case burst/n3/seed0/relaxed \
-  --out "results/sim-20261123-120246-memory"
+  --out "results/offline-oracle-quick-memory"
+
+python -m sim plot-memory \
+  --run "results/offline-oracle-quick" \
+  --case burst/n8/seed0/program_fifo3 \
+  --case burst/n8/seed0/oracle_offline_no_prefetch \
+  --case burst/n8/seed0/oracle_offline \
+  --case burst/n6/seed0/program_fifo3 \
+  --case burst/n6/seed0/oracle_offline_no_prefetch \
+  --case burst/n6/seed0/oracle_offline \
+  --case burst/n3/seed0/program_fifo3 \
+  --case burst/n3/seed0/oracle_offline_no_prefetch \
+  --case burst/n3/seed0/oracle_offline \
+  --out "results/offline-oracle-quick-memory"
 ```
 
 图中使用仿真分钟和 GiB。**物理驻留**为推理 KV 与工具当前占用的字节数，包含空闲或等待释放的状态。**正在执行**为当前 prefill、decode、reprefill 批次的驻留 KV，加上执行调用、读取 checkpoint 或恢复中的工具内存。磁盘排队期间，恢复内存只计入物理驻留。两条曲线的差值表示未参与当前执行的驻留量。
