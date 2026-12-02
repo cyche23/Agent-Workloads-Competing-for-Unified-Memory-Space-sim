@@ -68,9 +68,11 @@ def normalize_trace(data: TraceData) -> Trace:
 
 
 def load_traces(sources: Sources) -> tuple[tuple[Trace, ...], dict]:
-    dataset = read_dataset(sources.dataset, sources.trace_ids)
+    dataset = read_dataset(sources.dataset, sources.trace_ids, sources.class_ids)
     return tuple(normalize_trace(data) for data in dataset.traces), {
         "schema_version": dataset.schema_version,
         "source_sha256": dataset.source_sha256,
         "trace_manifests": {data.manifest["trace_id"]: data.manifest for data in dataset.traces},
+        "trace_class_ids": dataset.trace_class_ids,
+        "trace_classes": dataset.trace_classes,
     }

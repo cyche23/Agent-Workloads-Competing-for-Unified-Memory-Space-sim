@@ -19,9 +19,9 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 
 ## 接入其他轨迹
 
-仿真读取 [Agent Trace v1 数据集](trace/FORMAT.md)。每条轨迹在自己的目录中存放推理、工具和内存证据，`dataset.json` 声明轨迹顺序。默认样例来自 DeepSeek / OpenHands 的 `20261013_memory_heavy_resource_maxiter40` 批次，包含 Xarray、scikit-learn 和 Astropy。
+仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。默认样例来自 DeepSeek / OpenHands 的 `20261013_memory_heavy_resource_maxiter40` 批次，包含 Xarray、scikit-learn 和 Astropy。其前缀状态为 `missing_token_ids`。 [数据契约](trace/FORMAT.md)
 
-本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集。可用 `trace_ids=("run-b", "run-a")` 选择子集并指定顺序，agent 按现有 seed 和并发编号循环分配整条轨迹。
+本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集。可用 `class_ids` 筛选类别并保留数据集顺序，或用 `trace_ids=("run-b", "run-a")` 明确选择和排序轨迹。两者同时指定时，轨迹必须属于所选类别。仿真输出的 `sources.json` 记录分类和共享前缀。
 
 ## 数据与内存账本
 

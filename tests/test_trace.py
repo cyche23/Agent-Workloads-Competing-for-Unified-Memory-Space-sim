@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from sim._trace_contract import class_id_for, json_sha256
 from sim.config import Sources
 from sim.trace import load_traces
 
@@ -94,9 +95,91 @@ class TraceTests(unittest.TestCase):
             load_traces(Sources(self.root, ("missing",)))
         with self.assertRaisesRegex(ValueError, "duplicate trace IDs"):
             load_traces(Sources(self.root, ("chat", "chat")))
-        self.index.write_text(json.dumps({"schema_version": 2, "trace_ids": ["chat"]}))
-        with self.assertRaisesRegex(ValueError, "dataset.json: unsupported schema_version 2"):
+        with self.assertRaisesRegex(ValueError, "class selection requires Agent Trace v2"):
+            load_traces(Sources(self.root, class_ids=("chat",)))
+        self.index.write_text(json.dumps({"schema_version": 3, "trace_ids": ["chat"]}))
+        with self.assertRaisesRegex(ValueError, "dataset.json: unsupported schema_version 3"):
             load_traces(Sources(self.root))
+
+    def classify_fixture(self):
+        source_dir = self.root / "traces"
+        names = ("sampled", "calibrated", "chat")
+        groups = {}
+        trace_to_class = {}
+        for name in names:
+            identity = {
+                "tool_environment_id": "text" if name == "chat" else "worker",
+                "agent_harness_id": "harness-v1", "model": "test-model",
+                "tokenizer": "tokenizer-v1/template-v1",
+            }
+            class_id = class_id_for(identity)
+            trace_to_class[name] = class_id
+            group = groups.setdefault(class_id, {"class_id": class_id, **identity, "trace_ids": []})
+            group["trace_ids"].append(name)
+            directory = self.root / class_id / "traces"
+            directory.mkdir(parents=True, exist_ok=True)
+            trace_dir = (source_dir / name).rename(directory / name)
+            manifest = trace_dir / "manifest.json"
+            manifest.write_text(json.dumps({**json.loads(manifest.read_text()), **identity}))
+        for class_id, group in groups.items():
+            group["shared_prefix"] = (
+                {"status": "exact", "tokens": 2, "sha256": json_sha256([1, 2])}
+                if len(group["trace_ids"]) > 1 else {"status": "insufficient_traces", "tokens": None}
+            )
+            (self.root / class_id / "class.json").write_text(json.dumps(group))
+        self.index.write_text(json.dumps({
+            "schema_version": 2, "traces": [{"trace_id": name, "class_id": trace_to_class[name]} for name in names],
+        }))
+        return trace_to_class
+
+    def test_class_and_trace_selection_order_and_provenance(self):
+        mapping = self.classify_fixture()
+        worker, chat = mapping["sampled"], mapping["chat"]
+        traces, _ = load_traces(Sources(self.root, class_ids=(chat, worker)))
+        self.assertEqual([trace.instance for trace in traces], ["sampled", "calibrated", "chat"])
+        traces, _ = load_traces(Sources(self.root, class_ids=(worker,)))
+        self.assertEqual([trace.instance for trace in traces], ["sampled", "calibrated"])
+        traces, _ = load_traces(Sources(self.root, ("calibrated", "sampled"), (worker,)))
+        self.assertEqual([trace.instance for trace in traces], ["calibrated", "sampled"])
+        (trace,), provenance = load_traces(Sources(self.root, ("calibrated",), (worker,)))
+        self.assertEqual(trace.rounds[0].prefix, 0)
+        self.assertEqual(provenance["trace_class_ids"], {"calibrated": worker})
+        self.assertEqual(provenance["trace_classes"][worker]["trace_ids"], ["sampled", "calibrated"])
+        self.assertEqual(provenance["trace_classes"][worker]["shared_prefix"]["tokens"], 2)
+        self.assertIn(str(self.root / worker / "class.json"), provenance["source_sha256"])
+        self.assertNotIn(str(self.root / chat / "class.json"), provenance["source_sha256"])
+
+    def test_invalid_class_selection_and_membership_fail(self):
+        worker = self.classify_fixture()["sampled"]
+        with self.assertRaisesRegex(ValueError, "unknown class IDs"):
+            load_traces(Sources(self.root, class_ids=("unknown",)))
+        with self.assertRaisesRegex(ValueError, "duplicate class IDs"):
+            load_traces(Sources(self.root, class_ids=(worker, worker)))
+        with self.assertRaisesRegex(ValueError, "outside selected classes"):
+            load_traces(Sources(self.root, ("chat",), (worker,)))
+        path = self.root / worker / "class.json"
+        metadata = json.loads(path.read_text())
+        metadata["trace_ids"] = ["sampled"]
+        path.write_text(json.dumps(metadata))
+        with self.assertRaisesRegex(ValueError, "class members differ from dataset index"):
+            load_traces(Sources(self.root))
+
+    def test_invalid_shared_prefix_length_and_trace_identity_fail(self):
+        worker = self.classify_fixture()["sampled"]
+        path = self.root / worker / "class.json"
+        metadata = json.loads(path.read_text())
+        metadata["shared_prefix"]["tokens"] = 9
+        path.write_text(json.dumps(metadata))
+        with self.assertRaisesRegex(ValueError, "shared prefix is longer than the first prompt"):
+            load_traces(Sources(self.root, ("sampled",)))
+        metadata["shared_prefix"]["tokens"] = 2
+        path.write_text(json.dumps(metadata))
+        manifest_path = self.root / worker / "traces" / "sampled" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["agent_harness_id"] = "wrong-harness"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "trace identity differs from its class"):
+            load_traces(Sources(self.root, ("sampled",)))
 
     def test_orphan_tool_action_fails_import(self):
         self.write_lines("sampled", "tools.jsonl", [self.call("a", "unknown", 1, 2)])

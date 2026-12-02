@@ -1,15 +1,16 @@
-# Agent Trace v1
+# Agent Trace v2
 
-A dataset is an ordered set of agent executions. Each trace directory contains
-all measurements for one replayable execution, with IDs local to that trace
-except for its dataset-level trace ID.
+A dataset is an ordered set of agent executions grouped by tool environment
+and agent harness. Each trace directory contains all measurements for one
+replayable execution. Request and call IDs are local to that trace.
 
 ```text
 dataset.json
-traces/<trace_id>/manifest.json
-traces/<trace_id>/inference.jsonl
-traces/<trace_id>/tools.jsonl
-traces/<trace_id>/memory.jsonl
+<class_id>/class.json
+<class_id>/traces/<trace_id>/manifest.json
+<class_id>/traces/<trace_id>/inference.jsonl
+<class_id>/traces/<trace_id>/tools.jsonl
+<class_id>/traces/<trace_id>/memory.jsonl
 ```
 
 All files use UTF-8. JSONL files have one JSON object per line and no blank
@@ -18,19 +19,48 @@ their record type. Trace IDs match `[A-Za-z0-9][A-Za-z0-9_.-]*`. Other IDs and
 labels are nonempty strings without control characters. Token counts, byte
 counts, and time offsets are nonnegative integers.
 
-## Dataset and trace metadata
+## Dataset and class metadata
 
-`dataset.json` contains `schema_version` (integer `1`) and `trace_ids` (a
-nonempty ordered list of unique trace IDs). Each ID identifies a directory
-under `traces/`, and its manifest repeats the ID.
+`dataset.json` contains `schema_version` (integer `2`) and `traces` (a
+nonempty ordered list of objects with `trace_id` and `class_id`). Trace IDs
+are unique across the dataset. Class and classification input IDs follow
+the same identifier syntax as trace IDs.
+
+Each `class.json` contains `class_id`, `tool_environment_id`,
+`agent_harness_id`, `model`, `tokenizer`, `trace_ids`, and
+`shared_prefix`. `trace_ids` lists all members in dataset order.
+`tokenizer` identifies the combined tokenizer and serialization/chat
+template revision, or is `null` when unknown. The exporter generates a
+class ID by joining the first 32 characters of each environment and harness
+ID and the SHA-256 of the identity object (environment ID, harness ID, model,
+and tokenizer) with `--`. Digests use compact ASCII JSON with sorted keys.
+
+`shared_prefix` describes the common range from the start of every member's
+**first complete inference input**. The exporter compares model input token
+IDs including the chat template, role markers and any special tokens present
+in the actual requests.
+
+| `status` | `tokens` | `sha256` |
+| --- | --- | --- |
+| `exact` | Length of the longest common prefix, which can be zero | SHA-256 of the common token ID array, encoded as compact ASCII JSON |
+| `insufficient_traces` | `null` for a single member | Omitted |
+| `missing_token_ids` | `null` when any member of a multi-trace class lacks token IDs | Omitted |
+
+The token array is kept with the source capture. The published class provides
+the range `[0, tokens)` and its digest. The result applies to all class
+members listed in the published dataset, including when an importer selects
+only a subset.
+
+## Trace metadata
 
 | Manifest field | Meaning |
 | --- | --- |
 | `trace_id` | Dataset-level ID identifying this recorded execution. |
+| `tool_environment_id`, `agent_harness_id` | Stable identifiers for the tool environment and prompt-producing agent harness revisions or configurations. Both are required in v2 datasets. |
 | `historical_status` | One of `finished`, `historical_error`, `timeout`, `cancelled`, `unknown`. Describes the source run. |
 | `framework`, `environment`, `model` | Labels for the source agent, workload environment, and model used to measure the token stream. |
 | `token_count_source` | `api_usage` for reported counts or `tokenizer` for locally counted tokens. |
-| `tokenizer` | Tokenizer and chat-template identifier when locally counting, optional for API counts. |
+| `tokenizer` | Tokenizer and chat-template identifier. Required when locally counting or supplying exact first-prompt token IDs. Optional for API counts without token ID evidence. |
 | `prefix_source` | `token_match` for a measured common token prefix, `provider_cache_proxy` for a provider count used as a proxy, or `unavailable`. |
 | `exporter_version`, `source` | Producer version and a source run or dataset reference. |
 | `memory` | Evidence for the agent tool environment's memory, described below. |
@@ -50,7 +80,8 @@ exports carry measurements and identifying metadata only.
 `prompt_tokens` (the full model input), `output_tokens` (the generated
 tokens counted as decode work), and `prefix_tokens`. A prefix is the
 contiguous part of this input reusable from the previous turn of the same
-agent. The first turn has prefix 0. Later prefixes are bounded by the
+agent. The first turn has prefix 0. The cross-agent first-prompt prefix
+is recorded in the class metadata. Later per-round prefixes are bounded by the
 smaller of the current input and previous input plus output. Use `null`
 for an unknown prefix. The simulator replays it as zero and reports the
 number of unknown rounds. An unavailable prefix source permits only zero
@@ -103,7 +134,11 @@ experiment parameters.
 ## Evolution
 
 An exporter accepts framework-specific logs or runtime hooks and produces
-the v1 objects above. Keep framework-specific parsing in the adapter. A new
+the objects above. Keep framework-specific parsing in the adapter. A new
 layout or replay semantics requires a new dataset version. The reader
 rejects unsupported versions and reports the input path and, for JSONL
 record validation, the offending line or record ID.
+
+The reader also accepts v1 datasets. Their root contains
+`{"schema_version":1,"trace_ids":[...]}` and run directories under
+`traces/<trace_id>/`. V1 selection uses trace IDs.

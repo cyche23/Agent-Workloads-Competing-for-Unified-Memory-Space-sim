@@ -1,0 +1,16 @@
+{
+  "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d",
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40",
+  "model": "openai/deepseek-flash",
+  "tokenizer": null,
+  "trace_ids": [
+    "pydata__xarray-6721",
+    "scikit-learn__scikit-learn-25232",
+    "astropy__astropy-14995"
+  ],
+  "shared_prefix": {
+    "status": "missing_token_ids",
+    "tokens": null
+  }
+}

@@ -31,10 +31,13 @@ def oracle_window_ticks(window_s: float) -> int:
 class Sources:
     dataset: Path
     trace_ids: tuple[str, ...] | None = None
+    class_ids: tuple[str, ...] | None = None
 
     def validate(self) -> None:
         if self.trace_ids is not None:
             trace_ids(self.trace_ids, "sources.trace_ids")
+        if self.class_ids is not None:
+            trace_ids(self.class_ids, "sources.class_ids", kind="class")
 
 
 @dataclass(frozen=True)
