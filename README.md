@@ -1,10 +1,10 @@
 # 统一内存 Agent workload 仿真
 
-用 SWE-bench/OpenHands 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池、两个同预算 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
+用 Agent 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池、两个同预算 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
 
 ## 运行
 
-需要 Python 3.10 或更新版本和本地历史 trace。仿真使用标准库，可在普通主机运行。参数入口为 [experiment_config.py](experiment_config.py)，其中的 `TRACE_ROOT` 默认指向 [trace/](trace/)。
+需要 Python 3.10 或更新版本。仿真使用标准库，可在普通主机运行。参数入口为 [experiment_config.py](experiment_config.py)，默认加载配置文件旁的 [trace/](trace/)。
 运行单元测试
 ```bash
 python3 -m unittest discover -s tests -v
@@ -17,10 +17,16 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 
 每次运行指定一个新目录。加上 `--quick` 时，使用第一个 seed 运行 `concurrency` 中所有并发度的 `burst` 场景，跳过 `staggered` 和敏感性分析。每进入一个场景会打印进度，`status.json` 记录执行状态。
 
+## 接入其他轨迹
+
+仿真读取 [Agent Trace v1 数据集](trace/FORMAT.md)。每条轨迹在自己的目录中存放推理、工具和内存证据，`dataset.json` 声明轨迹顺序。默认样例来自 DeepSeek / OpenHands 的 `20261013_memory_heavy_resource_maxiter40` 批次，包含 Xarray、scikit-learn 和 Astropy。
+
+本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集。可用 `trace_ids=("run-b", "run-a")` 选择子集并指定顺序，agent 按现有 seed 和并发编号循环分配整条轨迹。
+
 ## 数据与内存账本
 
-- 导入同批 Xarray、scikit-learn、Astropy 的 `per_call_tokens.csv`、`tool_calls.csv`、`resources.csv` 和 `summary.json`。推理回合按响应 ID 关联工具调用，一轮中重叠的工具区间按时长并集重放。常驻量取首末工具窗口之间的有效空闲样本中位数，每条轨迹的执行期统一使用其工具窗口内的采样峰值。工具开销包含 OpenHands 轨迹中的调用到返回时间。
-- 推理以历史请求输入和输出 token 数估计本地请求规模，用历史缓存读取量近似同一 Agent 的前缀。新 token 按配置中的 prefill 和 decode 批吞吐处理。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留，下一轮只复用该 Agent 自身的前缀。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
+- 按推理请求 ID 关联工具调用。一轮中重叠的工具区间按时长并集重放。常驻量和峰值分别取有效空闲样本中位数和有效执行样本最大值，也可以提供同一工具环境的实测标定值。迁移后的默认样例保留原批次的采样统计范围。
+- 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。新 token 按配置中的 prefill 和 decode 批吞吐处理。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
 - 工具保留环境常驻量，工作期间占用执行峰值。空闲环境经过保存、写入与释放阶段后才交还 DRAM。恢复预留执行与恢复峰值中的较大值，读盘和恢复可以与其他 agent 的执行重叠。磁盘读写使用同一个 FIFO 通道。历史恢复总时长用于校准，读盘份额是配置代理。
 - 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO。队首容量不足时，全局 LRU 可以驱逐任意空闲 KV 或工具环境，实际释放后再准入。宽预算组使用相同的准入次序。
 - 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
@@ -36,8 +42,8 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 
 | 文件 | 内容 |
 | --- | --- |
-| `config.json`、`sources.json` | 生效参数、场景配置、配置与 trace 源文件的 SHA-256 |
-| `traces.json`、`workloads.json` | 归一化 trace 与各对照组共用的到达清单 |
+| `config.json`、`sources.json` | 生效参数、场景配置、契约版本、轨迹来源和输入 SHA-256 |
+| `traces.json`、`workloads.json` | 归一化轨迹、内存证据与前缀覆盖信息、各对照组共用的到达清单 |
 | `runs.csv`、`agents.csv` | 逐 seed 的运行和 Agent 指标、失败原因、队首和队尾等待、驻留命中直通和 oracle 越序准入 |
 | `events.jsonl.gz` | 纳秒粒度的事件、内存账本、跨侧驱逐，以及 oracle 候选、预测代价和最终选择 |
 | `comparisons.csv`、`report.md` | 最佳固定分区、累计配对延迟节省、尾延迟、吞吐和开销归因 |

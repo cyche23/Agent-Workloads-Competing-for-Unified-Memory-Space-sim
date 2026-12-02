@@ -8,7 +8,7 @@ from .memory_plot import plot_memory
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Replay SWE-bench agents under a DRAM budget.")
+    parser = argparse.ArgumentParser(description="Replay agent traces under a DRAM budget.")
     subcommands = parser.add_subparsers(dest="command", required=True)
     run = subcommands.add_parser("run", help="run the matched experiment matrix")
     run.add_argument("--config", type=Path, required=True, help="Python script exposing CONFIG")

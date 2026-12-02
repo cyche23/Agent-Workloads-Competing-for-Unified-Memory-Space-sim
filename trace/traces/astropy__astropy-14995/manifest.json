@@ -1,0 +1,24 @@
+{
+  "exporter_version": "agent-trace/1.0.0",
+  "trace_id": "astropy__astropy-14995",
+  "historical_status": "finished",
+  "framework": "OpenHands",
+  "environment": "SWE-bench",
+  "model": "openai/deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "source": "20261013_memory_heavy_resource_maxiter40",
+  "excluded_api_calls": 1,
+  "legacy_source_sha256": {
+    "per_call_tokens.csv": "0339b0696c368e361eafdfadf14497745a4c23ff0da953283d30478576a58a6c",
+    "astropy__astropy-14995/tool_calls.csv": "aac0f0289dddc29dfa67d30e1f27832d2be6b6b5f88e89f68fc179d5c9a98b65",
+    "astropy__astropy-14995/resources.csv": "2ae2403d1b1d5d033d3af2e07b86e0b9f2d69395c6d112e778e278a8651d06e1",
+    "astropy__astropy-14995/summary.json": "88cbd99f76c80b55aa2a3d320b524116ee5b4f0c9b7af6d59894f5e877a33bb7"
+  },
+  "memory": {
+    "mode": "samples",
+    "metric": "container_memory_mib converted to bytes",
+    "method": "legacy valid single-container samples between first tool start and last tool end",
+    "source": "resources.csv"
+  }
+}

@@ -235,12 +235,12 @@ def run_experiment(config: Experiment, config_file: Path, out: Path, quick: bool
     config.validate()
     for _, profile, _, _ in scenarios(config, quick):
         profile.validate()
-    traces, source_hashes = load_traces(config.sources)
+    traces, trace_provenance = load_traces(config.sources)
     out.mkdir(parents=True, exist_ok=False)
     write_json(out / "status.json", {"status": "running"})
     try:
         write_json(out / "sources.json", {
-            "source_sha256": source_hashes,
+            **trace_provenance,
             "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
         })
         run_config = {
