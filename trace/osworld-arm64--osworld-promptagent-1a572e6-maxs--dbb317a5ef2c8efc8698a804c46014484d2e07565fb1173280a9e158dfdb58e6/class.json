@@ -1,0 +1,18 @@
+{
+  "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6",
+  "tool_environment_id": "osworld-arm64",
+  "agent_harness_id": "osworld-promptagent-1a572e6-maxsteps15",
+  "model": "deepseek-flash",
+  "tokenizer": null,
+  "trace_ids": [
+    "batch-20261202-2320-osworld-01",
+    "batch-20261202-2320-osworld-02",
+    "batch-20261202-2320-osworld-03",
+    "batch-20261202-2320-osworld-04",
+    "batch-20261202-2320-osworld-05"
+  ],
+  "shared_prefix": {
+    "status": "missing_token_ids",
+    "tokens": null
+  }
+}

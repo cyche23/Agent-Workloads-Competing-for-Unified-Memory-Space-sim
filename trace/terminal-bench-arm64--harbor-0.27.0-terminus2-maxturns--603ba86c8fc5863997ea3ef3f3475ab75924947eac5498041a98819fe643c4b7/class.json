@@ -1,0 +1,18 @@
+{
+  "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7",
+  "tool_environment_id": "terminal-bench-arm64",
+  "agent_harness_id": "harbor-0.27.0-terminus2-maxturns40",
+  "model": "deepseek-flash",
+  "tokenizer": null,
+  "trace_ids": [
+    "batch-20261202-2320-r1-terminal-bench-01",
+    "batch-20261202-2320-r1-terminal-bench-02",
+    "batch-20261202-2320-r1-terminal-bench-03",
+    "batch-20261202-2320-r1-terminal-bench-04",
+    "batch-20261202-2320-r1-terminal-bench-05"
+  ],
+  "shared_prefix": {
+    "status": "missing_token_ids",
+    "tokens": null
+  }
+}

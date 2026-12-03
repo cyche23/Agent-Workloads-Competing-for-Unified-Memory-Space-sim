@@ -1,0 +1,20 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40-observation-masking-keep5",
+  "historical_status": "finished",
+  "framework": "OpenHands",
+  "environment": "SWE-bench",
+  "model": "openai/deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "unavailable",
+  "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-03",
+  "source": "raw-v1:deepseek-direct/openhands-sdk-43376f1-maxiter40-observation-masking-keep5/swe-bench-arm64/batch-20261203-122504-swe-observation-masking-swe-bench-03#sha256=409c789d3475de310fa40b8c30579cdb60e0faacddabebe22954e16cabca7b72",
+  "excluded_api_calls": 0,
+  "memory": {
+    "mode": "samples",
+    "metric": "memory.current - inactive_file",
+    "method": "cgroup v2 CPU usage_usec counter and resident memory sampling",
+    "source": "agent-trace.run=batch-20261203-122504-swe-observation-masking-swe-bench-03"
+  }
+}

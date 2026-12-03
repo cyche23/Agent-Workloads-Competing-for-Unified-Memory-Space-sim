@@ -1,0 +1,15 @@
+{"turn":1,"request_id":"api-1","prompt_tokens":1429,"output_tokens":100,"prefix_tokens":0,"start_ns":71067307145,"end_ns":72674300985}
+{"turn":2,"request_id":"api-2","prompt_tokens":2522,"output_tokens":78,"prefix_tokens":null,"start_ns":77444430859,"end_ns":79010364726}
+{"turn":3,"request_id":"api-3","prompt_tokens":3593,"output_tokens":79,"prefix_tokens":null,"start_ns":84293278748,"end_ns":85880971629}
+{"turn":4,"request_id":"api-4","prompt_tokens":4665,"output_tokens":96,"prefix_tokens":null,"start_ns":90184797552,"end_ns":92150705282}
+{"turn":5,"request_id":"api-5","prompt_tokens":4661,"output_tokens":66,"prefix_tokens":null,"start_ns":96427680755,"end_ns":97830621381}
+{"turn":6,"request_id":"api-6","prompt_tokens":4649,"output_tokens":93,"prefix_tokens":null,"start_ns":102119174915,"end_ns":103707151208}
+{"turn":7,"request_id":"api-7","prompt_tokens":4663,"output_tokens":69,"prefix_tokens":null,"start_ns":107991268617,"end_ns":109478658933}
+{"turn":8,"request_id":"api-8","prompt_tokens":4636,"output_tokens":113,"prefix_tokens":null,"start_ns":113759113204,"end_ns":115967682258}
+{"turn":9,"request_id":"api-9","prompt_tokens":4683,"output_tokens":110,"prefix_tokens":null,"start_ns":121382104156,"end_ns":123204983040}
+{"turn":10,"request_id":"api-10","prompt_tokens":4700,"output_tokens":111,"prefix_tokens":null,"start_ns":128699265279,"end_ns":130303970068}
+{"turn":11,"request_id":"api-11","prompt_tokens":4742,"output_tokens":110,"prefix_tokens":null,"start_ns":135716238022,"end_ns":137413597605}
+{"turn":12,"request_id":"api-12","prompt_tokens":4739,"output_tokens":110,"prefix_tokens":null,"start_ns":142878059507,"end_ns":144309735529}
+{"turn":13,"request_id":"api-13","prompt_tokens":4739,"output_tokens":110,"prefix_tokens":null,"start_ns":149714131148,"end_ns":151254233837}
+{"turn":14,"request_id":"api-14","prompt_tokens":4738,"output_tokens":80,"prefix_tokens":null,"start_ns":156689038176,"end_ns":158642475462}
+{"turn":15,"request_id":"api-15","prompt_tokens":4708,"output_tokens":64,"prefix_tokens":null,"start_ns":162956922609,"end_ns":164671380243}

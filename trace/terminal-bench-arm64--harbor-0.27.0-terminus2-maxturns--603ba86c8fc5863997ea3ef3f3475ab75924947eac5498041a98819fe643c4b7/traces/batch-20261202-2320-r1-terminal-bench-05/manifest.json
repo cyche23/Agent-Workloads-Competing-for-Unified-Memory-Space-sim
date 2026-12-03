@@ -1,0 +1,20 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "tool_environment_id": "terminal-bench-arm64",
+  "agent_harness_id": "harbor-0.27.0-terminus2-maxturns40",
+  "historical_status": "finished",
+  "framework": "Harbor Terminus 2",
+  "environment": "terminal-bench-arm64",
+  "model": "deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "unavailable",
+  "trace_id": "batch-20261202-2320-r1-terminal-bench-05",
+  "source": "raw-v1:deepseek-direct/harbor-0.27.0-terminus2-maxturns40/terminal-bench-arm64/batch-20261202-2320-r1-terminal-bench-05#sha256=1dc9f14aacb6df98a362817a381193dec5c2015f1a0ca0461dd285ec0b9c70e9",
+  "excluded_api_calls": 0,
+  "memory": {
+    "mode": "samples",
+    "metric": "memory.current - inactive_file",
+    "method": "cgroup v2 counters and working set",
+    "source": "batch-20261202-2320-r1-terminal-bench-05"
+  }
+}

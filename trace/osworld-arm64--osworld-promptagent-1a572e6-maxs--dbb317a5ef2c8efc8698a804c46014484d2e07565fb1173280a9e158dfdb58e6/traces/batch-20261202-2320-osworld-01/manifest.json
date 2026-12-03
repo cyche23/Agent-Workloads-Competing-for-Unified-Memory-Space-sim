@@ -1,0 +1,20 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "tool_environment_id": "osworld-arm64",
+  "agent_harness_id": "osworld-promptagent-1a572e6-maxsteps15",
+  "historical_status": "finished",
+  "framework": "OSWorld PromptAgent",
+  "environment": "osworld-arm64",
+  "model": "deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "unavailable",
+  "trace_id": "batch-20261202-2320-osworld-01",
+  "source": "raw-v1:deepseek-direct/osworld-promptagent-1a572e6-maxsteps15/osworld-arm64/batch-20261202-2320-osworld-01#sha256=a399abfb19b7dfba177842e1b79cf30a2d4e16b0a24b4671725bd735e7647260",
+  "excluded_api_calls": 0,
+  "memory": {
+    "mode": "samples",
+    "metric": "memory.current - inactive_file",
+    "method": "cgroup v2 counters and working set",
+    "source": "batch-20261202-2320-osworld-01"
+  }
+}

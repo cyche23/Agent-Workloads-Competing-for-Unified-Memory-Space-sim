@@ -12,6 +12,86 @@
     {
       "trace_id": "astropy__astropy-14995",
       "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r2-swe-bench-01",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r2-swe-bench-02",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r2-swe-bench-03",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r3-swe-bench-04",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r3-swe-bench-05",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r1-terminal-bench-01",
+      "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r1-terminal-bench-02",
+      "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r1-terminal-bench-03",
+      "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r1-terminal-bench-04",
+      "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7"
+    },
+    {
+      "trace_id": "batch-20261202-2320-r1-terminal-bench-05",
+      "class_id": "terminal-bench-arm64--harbor-0.27.0-terminus2-maxturns--603ba86c8fc5863997ea3ef3f3475ab75924947eac5498041a98819fe643c4b7"
+    },
+    {
+      "trace_id": "batch-20261202-2320-osworld-01",
+      "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6"
+    },
+    {
+      "trace_id": "batch-20261202-2320-osworld-02",
+      "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6"
+    },
+    {
+      "trace_id": "batch-20261202-2320-osworld-03",
+      "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6"
+    },
+    {
+      "trace_id": "batch-20261202-2320-osworld-04",
+      "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6"
+    },
+    {
+      "trace_id": "batch-20261202-2320-osworld-05",
+      "class_id": "osworld-arm64--osworld-promptagent-1a572e6-maxs--dbb317a5ef2c8efc8698a804c46014484d2e07565fb1173280a9e158dfdb58e6"
+    },
+    {
+      "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-01",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---310c546f19f1a2117f43b37f7df66982d25fd6fc0717266e298fbb3cb68058d9"
+    },
+    {
+      "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-02",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---310c546f19f1a2117f43b37f7df66982d25fd6fc0717266e298fbb3cb68058d9"
+    },
+    {
+      "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-03",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---310c546f19f1a2117f43b37f7df66982d25fd6fc0717266e298fbb3cb68058d9"
+    },
+    {
+      "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-04",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---310c546f19f1a2117f43b37f7df66982d25fd6fc0717266e298fbb3cb68058d9"
+    },
+    {
+      "trace_id": "batch-20261203-122504-swe-observation-masking-swe-bench-05",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---310c546f19f1a2117f43b37f7df66982d25fd6fc0717266e298fbb3cb68058d9"
     }
   ]
 }

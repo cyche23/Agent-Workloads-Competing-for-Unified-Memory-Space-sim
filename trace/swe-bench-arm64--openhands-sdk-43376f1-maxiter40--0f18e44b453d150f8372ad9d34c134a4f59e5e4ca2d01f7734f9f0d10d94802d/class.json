@@ -7,7 +7,12 @@
   "trace_ids": [
     "pydata__xarray-6721",
     "scikit-learn__scikit-learn-25232",
-    "astropy__astropy-14995"
+    "astropy__astropy-14995",
+    "batch-20261202-2320-r2-swe-bench-01",
+    "batch-20261202-2320-r2-swe-bench-02",
+    "batch-20261202-2320-r2-swe-bench-03",
+    "batch-20261202-2320-r3-swe-bench-04",
+    "batch-20261202-2320-r3-swe-bench-05"
   ],
   "shared_prefix": {
     "status": "missing_token_ids",
