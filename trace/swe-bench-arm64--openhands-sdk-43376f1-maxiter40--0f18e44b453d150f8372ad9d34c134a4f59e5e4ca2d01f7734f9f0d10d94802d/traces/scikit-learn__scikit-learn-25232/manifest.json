@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/1.0.0",
+  "trace_id": "scikit-learn__scikit-learn-25232",
+  "historical_status": "finished",
+  "framework": "OpenHands",
+  "environment": "SWE-bench",
+  "model": "openai/deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "source": "20261013_memory_heavy_resource_maxiter40",
+  "excluded_api_calls": 1,
+  "legacy_source_sha256": {
+    "per_call_tokens.csv": "0339b0696c368e361eafdfadf14497745a4c23ff0da953283d30478576a58a6c",
+    "scikit-learn__scikit-learn-25232/tool_calls.csv": "4ae7c06aa2f1e45512d1146a6d6591a099bf4b8b77c2c4212564508cddf5d473",
+    "scikit-learn__scikit-learn-25232/resources.csv": "220e017ed17471f5e20ef7291334825a5941905caaecb3f55d06ee63bca69172",
+    "scikit-learn__scikit-learn-25232/summary.json": "912a1d7e4e4d636bcc1d68f0edd32b4da8ccba3350a1b36635279e32c62b1c7b"
+  },
+  "memory": {
+    "mode": "samples",
+    "metric": "container_memory_mib converted to bytes",
+    "method": "legacy valid single-container samples between first tool start and last tool end",
+    "source": "resources.csv"
+  },
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40"
+}

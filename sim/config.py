@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 
+from ._trace_contract import trace_ids
+
 MIB = 1024 ** 2
 GIB = 1024 ** 3
 TICKS_PER_SECOND = 10 ** 9
@@ -27,13 +29,15 @@ def oracle_window_ticks(window_s: float) -> int:
 
 @dataclass(frozen=True)
 class Sources:
-    token_csv: Path
-    swe_batch: Path
-    instances: tuple[str, ...]
+    dataset: Path
+    trace_ids: tuple[str, ...] | None = None
+    class_ids: tuple[str, ...] | None = None
 
     def validate(self) -> None:
-        if not self.instances or len(self.instances) != len(set(self.instances)):
-            raise ValueError("sources.instances must contain unique instance IDs")
+        if self.trace_ids is not None:
+            trace_ids(self.trace_ids, "sources.trace_ids")
+        if self.class_ids is not None:
+            trace_ids(self.class_ids, "sources.class_ids", kind="class")
 
 
 @dataclass(frozen=True)

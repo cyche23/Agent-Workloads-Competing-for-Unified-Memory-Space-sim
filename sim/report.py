@@ -259,18 +259,20 @@ def write_report(
 
     lines.extend([
         "## 轨迹与模型口径", "",
-        "| 实例 | 推理轮数 | 工具调用 | 常驻 MiB | 工具峰值 MiB | 无窗口内样本的调用 | 历史状态 |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| 轨迹 | 推理轮数 | 前缀未知轮数 | 工具调用 | 常驻 MiB | 工具峰值 MiB | 工具内存证据 | 无窗口内样本的调用 | 历史状态 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |",
     ])
     for trace in traces:
+        uncovered = "—" if trace.uncovered_tools is None else str(trace.uncovered_tools)
         lines.append(
-            f"| {trace.instance} | {len(trace.rounds)} | {sum(len(r.tools) for r in trace.rounds)} | "
+            f"| {trace.instance} | {len(trace.rounds)} | {trace.unknown_prefix_rounds} | "
+            f"{sum(len(r.tools) for r in trace.rounds)} | "
             f"{trace.tool_resident / MIB:.1f} | {trace.tool_peak / MIB:.1f} | "
-            f"{trace.uncovered_tools} | {trace.historical_status} |"
+            f"{trace.tool_memory_mode} | {uncovered} | {trace.historical_status} |"
         )
     lines.extend([
         "",
-        "历史 API 的 token 数用于估计本地上下文。批吞吐按配置，工具窗口按原轨迹重放，"
+        "轨迹中的 token 数用于估计本地上下文。批吞吐按配置，工具窗口按原轨迹重放，"
         "硬件容量分析针对当前内存账本。工具执行可重叠且持续时间固定。"
         "内核换页、CPU/带宽争用、驱动页池与跨请求前缀共享处于模型范围之外。",
         "",

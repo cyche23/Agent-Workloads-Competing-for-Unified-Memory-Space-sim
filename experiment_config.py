@@ -1,21 +1,13 @@
-"""Editable inputs for the SWE-bench/OpenHands replay experiment."""
+"""Editable inputs for the agent trace replay experiment."""
 
 from pathlib import Path
 
 from sim.config import Experiment, Profile, Sources
 
-TRACE_ROOT = Path.home() / "codes" / "experiment-jetson"
+TRACE_ROOT = Path(__file__).resolve().parent / "trace"
 
 CONFIG = Experiment(
-    sources=Sources(
-        token_csv=TRACE_ROOT / "20261117_swe_llm_trace_tokens/results/run_001/per_call_tokens.csv",
-        swe_batch=TRACE_ROOT / "SWE_Bench_arm64/results/20261013_memory_heavy_resource_maxiter40",
-        instances=(
-            "pydata__xarray-6721",
-            "scikit-learn__scikit-learn-25232",
-            "astropy__astropy-14995",
-        ),
-    ),
+    sources=Sources(dataset=TRACE_ROOT),
     profile=Profile(
         dram_gib=32,
         static_gib=16,  # 按照1.7B模型运行在32GB设备上考虑

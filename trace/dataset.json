@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "traces": [
+    {
+      "trace_id": "pydata__xarray-6721",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "scikit-learn__scikit-learn-25232",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    },
+    {
+      "trace_id": "astropy__astropy-14995",
+      "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--0f18e44b453d150f8372ad9d34c134a4f59e5e4ca2d01f7734f9f0d10d94802d"
+    }
+  ]
+}

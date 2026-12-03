@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/1.0.0",
+  "trace_id": "pydata__xarray-6721",
+  "historical_status": "historical_error",
+  "framework": "OpenHands",
+  "environment": "SWE-bench",
+  "model": "openai/deepseek-flash",
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "source": "20261013_memory_heavy_resource_maxiter40",
+  "excluded_api_calls": 1,
+  "legacy_source_sha256": {
+    "per_call_tokens.csv": "0339b0696c368e361eafdfadf14497745a4c23ff0da953283d30478576a58a6c",
+    "pydata__xarray-6721/tool_calls.csv": "e4700f294183b1ae833ff2e00d292033ea7b9d66994887fc6986e654b6052e0d",
+    "pydata__xarray-6721/resources.csv": "4b25235822c94253f45aecf7338a897fe43f2983ac707a139395c431135c094a",
+    "pydata__xarray-6721/summary.json": "b6fcf36a29e5e453a53b400b92e24503d476962f4fb82cab9200e6a8313d1b59"
+  },
+  "memory": {
+    "mode": "samples",
+    "metric": "container_memory_mib converted to bytes",
+    "method": "legacy valid single-container samples between first tool start and last tool end",
+    "source": "resources.csv"
+  },
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40"
+}
