@@ -13,15 +13,14 @@ from .trace import Round, Trace
 Side = Literal["kv", "tool"]
 Queue = Literal["kv", "tool", "global"]
 SIDES: tuple[Side, Side] = ("kv", "tool")
-PROGRAM_FIFO_LIMIT = 3
-OFFLINE_POLICIES = ("program_fifo3", "oracle_offline_no_prefetch", "oracle_offline")
+OFFLINE_POLICIES = ("oracle_offline_no_prefetch", "oracle_offline")
 BUSY_SLOTS = ("evicting", "prefetching")
 
 
 @dataclass(frozen=True)
 class Policy:
     name: Literal["fixed", "shared", "relaxed", "oracle_fifo", "oracle",
-                  "program_fifo3", "oracle_offline_no_prefetch", "oracle_offline"]
+                  "oracle_offline_no_prefetch", "oracle_offline"]
     inference_percent: int | None = None
     oracle_window_s: float = DEFAULT_ORACLE_WINDOW_S
 
@@ -127,7 +126,7 @@ class Simulator:
         policy: Policy,
         arrivals: tuple[Arrival, ...],
         log: Callable[[dict], None] | None = None,
-        *, measure_memory: bool = True,
+        *, measure_memory: bool | None = None,
     ):
         profile.validate()
         if not arrivals or len({arrival.job_id for arrival in arrivals}) != len(arrivals):
@@ -135,7 +134,7 @@ class Simulator:
         if any(arrival.at_ns < 0 or not arrival.trace.rounds for arrival in arrivals):
             raise ValueError("each arrival needs nonnegative time and at least one round")
         self.profile, self.policy, self.log = profile, policy, log
-        self.measure_memory = measure_memory and policy.queues_programs
+        self.measure_memory = policy.queues_programs if measure_memory is None else measure_memory
         self.capacity = profile.capacity
         self.caps = policy.caps(self.capacity)
         self.jobs = tuple(Job(arrival) for arrival in arrivals)
@@ -292,13 +291,8 @@ class Simulator:
         return trace.tool_peak
 
     def admit(self) -> None:
-        if self.policy.queues_programs:
-            while True:
-                while self.program_queue and len(self.active_programs) < PROGRAM_FIFO_LIMIT:
-                    self.start_program(self.program_queue[0])
-                self.admit_requests()
-                if not self.program_queue or len(self.active_programs) == PROGRAM_FIFO_LIMIT:
-                    return
+        while self.program_queue:
+            self.start_program(self.program_queue[0])
         self.admit_requests()
 
     def admit_requests(self, choose: Callable[[deque[Request], Request | None], bool | None] | None = None) -> None:
@@ -828,7 +822,7 @@ class Simulator:
             self.now = end
 
     def run(self, *, admission: Callable[[], None] | None = None) -> RunResult:
-        if admission is None and self.policy.name in OFFLINE_POLICIES[1:]:
+        if admission is None and self.policy.queues_programs:
             from .offline_oracle import replay_selected, search_variant
 
             arrivals = tuple(job.arrival for job in self.jobs)

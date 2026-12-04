@@ -1,11 +1,14 @@
 import itertools
 import unittest
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from sim.config import GIB, Profile, ticks
+from sim.config import Experiment, GIB, Profile, Sources, ticks
 from sim.engine import Arrival, Policy, Simulator
-from sim.offline_experiment import OfflineOptions, prepare
-from sim.offline_oracle import BASELINE, completion_signature, forecasts, rollout, search_variant, total_flow_ns
+from sim.experiment import execute
+from sim.offline_experiment import OfflineOptions, acceptance, comparison_rows, prepare
+from sim.offline_oracle import completion_signature, search_variant, total_flow_ns
 from sim.oracle_bound import lower_bound
 from sim.trace import Round, Trace
 
@@ -21,24 +24,47 @@ def profile(capacity, **overrides):
 
 
 class OfflineOracleTests(unittest.TestCase):
-    def test_program_baseline_replays_fifo_slots_and_queue_time(self):
+    def test_initial_oracle_schedule_replays_shared_admission(self):
         arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(0, 1),))) for job_id in (4, 2, 1, 3))
         device = profile(4)
-        logged = []
-        result = Simulator(device, Policy("program_fifo3"), arrivals, logged.append).run()
-        admits = [(row["job_id"], row["at_ns"]) for row in logged if row["event"] == "program_admit"]
-        self.assertEqual(admits, [(1, 0), (2, 0), (3, 0), (4, ticks(1))])
-        self.assertEqual(total_flow_ns(result), ticks(10))
-        self.assertEqual(result.jobs[0].times["program_wait"], ticks(1))
+        shared = Simulator(device, Policy("shared"), arrivals).run()
         for policy in ("oracle_offline_no_prefetch", "oracle_offline"):
-            candidate, _ = rollout(device, arrivals, Policy(policy), forecasts(device, arrivals), BASELINE, collect=True)
-            self.assertEqual(completion_signature(candidate), completion_signature(result))
+            logged = []
+            candidate = search_variant(device, arrivals, Policy(policy), budget=1, log=logged.append)
+            admits = [(row["job_id"], row["at_ns"]) for row in logged if row["event"] == "program_admit"]
+            self.assertEqual(admits, [(job_id, 0) for job_id in (1, 2, 3, 4)])
+            self.assertEqual(completion_signature(candidate.result), completion_signature(shared))
+
+    def test_offline_comparisons_select_fixed_split_and_track_incomplete_baselines(self):
+        traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
+        config = Experiment(
+            Sources(Path("trace")), profile(4), concurrency=(2,), inference_splits=(50, 75), seeds=(0,),
+            stagger_max_s=0, sensitivity_concurrency=(2,), sensitivity_dram_gib=(3 / GIB,),
+            sensitivity_prefix_fraction=1, sensitivity_restore_factors=(),
+        )
+        with TemporaryDirectory() as directory:
+            runs, _, _, _ = execute(config, traces, Path(directory), False, OfflineOptions(rollouts=1, bound="analytic"))
+        self.assertEqual({row["policy"] for row in runs}, {
+            "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline",
+        })
+        rows = comparison_rows(runs)
+        burst = {row["baseline_policy"]: row for row in rows if row["scenario"] == "burst"}
+        self.assertEqual(burst["fixed"]["baseline_inference_percent"], 75)
+        self.assertEqual(burst["fixed"]["baseline_completed"], 2)
+        self.assertEqual(burst["shared"]["outcome"], "tie")
+        self.assertGreater(burst["shared"]["baseline_active_utilization"], 0)
+        tight = {row["baseline_policy"]: row for row in rows if row["scenario"].startswith("dram_")}
+        self.assertEqual(tight["fixed"]["outcome"], "incomplete")
+        self.assertIsNone(tight["fixed"]["realized_savings_ns"])
+        self.assertEqual(tight["shared"]["baseline_completed"], 2)
+        shared = [row for row in rows if row["baseline_policy"] == "shared"]
+        self.assertEqual(acceptance(shared, False)["primary_workloads"], 2)
 
     def test_search_prefetches_reusable_kv_during_tool_window(self):
         trace = Trace("kv", (Round(9, 1, tool_ns=ticks(3)), Round(9, 1, prefix=9)), tool_peak=4)
         device = profile(13, prefill_tps=(10,))
         arrivals = (Arrival(1, trace),)
-        baseline = Simulator(device, Policy("program_fifo3"), arrivals).run()
+        baseline = Simulator(device, Policy("shared"), arrivals).run()
         events = []
         oracle = search_variant(device, arrivals, Policy("oracle_offline"), budget=32, log=events.append).result
         self.assertEqual(total_flow_ns(baseline) - total_flow_ns(oracle), ticks(0.9))
@@ -93,14 +119,14 @@ class OfflineOracleTests(unittest.TestCase):
         results = prepare(profile(1), arrivals, OfflineOptions(rollouts=16, bound="analytic"))
         self.assertEqual(results.oracle.completed, 0)
         self.assertIsNone(results.oracle.flow)
-        self.assertTrue(all(outcome == "kv_allocation_exceeds_cap" for _, _, outcome in results.baseline))
+        self.assertTrue(all(outcome == "kv_allocation_exceeds_cap" for _, _, outcome in results.oracle.signature))
 
     def test_small_optimum_matches_exhaustive_program_order(self):
         arrivals = tuple(Arrival(i, Trace(str(i), (Round(0, i),))) for i in (4, 1, 2))
         device = profile(4)
         exact = []
         for order in itertools.permutations(arrivals):
-            sim = Simulator(device, Policy("program_fifo3"), arrivals)
+            sim = Simulator(device, Policy("oracle_offline_no_prefetch"), arrivals)
 
             def admit():
                 if not sim.active_programs and sim.program_queue:

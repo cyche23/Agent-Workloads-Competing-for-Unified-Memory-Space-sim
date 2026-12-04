@@ -6,7 +6,7 @@ from math import ceil
 
 from .config import Profile, TICKS_PER_SECOND, ticks
 from .engine import (
-    BUSY_SLOTS, OFFLINE_POLICIES, PROGRAM_FIFO_LIMIT, SIDES,
+    BUSY_SLOTS, OFFLINE_POLICIES, SIDES,
     Arrival, Job, Policy, Request, RunResult, Side, Simulator,
 )
 
@@ -43,9 +43,6 @@ class Recipe:
 class Schedule:
     recipe: Recipe
     edits: tuple[Edit, ...] = ()
-
-
-BASELINE = Schedule(Recipe(PROGRAM_FIFO_LIMIT))
 
 
 def completion_signature(result: RunResult) -> tuple[tuple[int, int, str], ...]:
@@ -407,7 +404,7 @@ def search_variant(
     profile: Profile, arrivals: tuple[Arrival, ...], policy: Policy, *,
     budget: int = DEFAULT_ROLLOUTS, warm_start: Schedule | None = None, log=None, replay: bool = True,
 ) -> SearchResult | tuple[Candidate, int]:
-    if policy.name not in OFFLINE_POLICIES[1:] or budget < 1:
+    if policy.name not in OFFLINE_POLICIES or budget < 1:
         raise ValueError("offline oracle search requires an oracle policy and a positive rollout budget")
     future = forecasts(profile, arrivals)
     seen: dict[Schedule, Candidate] = {}
@@ -421,12 +418,12 @@ def search_variant(
             total_flow_ns(result), controller.neighbors(),
         )
 
-    evaluate(BASELINE)
     if warm_start is not None:
         evaluate(warm_start)
+    # With a slot for every arrival, the unedited FIFO recipe matches shared admission.
     count = len(arrivals)
-    slots = sorted(range(1, count + 1), key=lambda limit: (abs(limit - PROGRAM_FIFO_LIMIT), limit))
-    for limit in dict.fromkeys((1, *slots)):
+    evaluate(Schedule(Recipe(count)))
+    for limit in range(1, count + 1):
         for shortest_first in (False, True):
             evaluate(Schedule(Recipe(limit, shortest_first)))
         if len(seen) >= budget:

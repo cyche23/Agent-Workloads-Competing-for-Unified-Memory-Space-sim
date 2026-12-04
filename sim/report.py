@@ -8,11 +8,12 @@ from pathlib import Path
 from .config import Experiment, MIB
 from .trace import Trace
 
-ARMS = ("fixed", "shared", "oracle_fifo", "oracle", "relaxed")
+BASELINE_POLICIES = ("fixed", "shared")
+ARMS = (*BASELINE_POLICIES, "oracle_fifo", "oracle", "relaxed")
 ORACLE_PAIRS = (
-    ("fixed", "oracle"), ("shared", "oracle_fifo"), ("oracle_fifo", "oracle"),
-    ("shared", "oracle"), ("oracle", "relaxed"),
+    ("fixed", "oracle_fifo"), ("fixed", "oracle"), ("shared", "oracle_fifo"), ("shared", "oracle"),
 )
+DIAGNOSTIC_PAIRS = (("oracle_fifo", "oracle"), ("oracle", "relaxed"))
 
 
 def quantile(values: list[float], percentile: float) -> float | None:
@@ -89,6 +90,15 @@ def paired(baseline_rows: list[dict], candidate_rows: list[dict]) -> dict:
     }
 
 
+def best_fixed_split(splits: dict[int, list[dict]]) -> int:
+    def score(percent: int) -> tuple[int, float, int]:
+        completed = sum(row["completed"] for row in splits[percent])
+        makespan = sum(row["makespan_s"] for row in splits[percent])
+        return completed, 60 * completed / makespan if makespan else 0, -percent
+
+    return max(splits, key=score)
+
+
 def build_comparisons(runs: list[dict], agents: list[dict]) -> list[dict]:
     by_level = defaultdict(lambda: defaultdict(list))
     by_case = defaultdict(list)
@@ -103,16 +113,10 @@ def build_comparisons(runs: list[dict], agents: list[dict]) -> list[dict]:
             for key, rows in arms.items()
         }
         metrics = {key: aggregate(rows, cohorts[key]) for key, rows in arms.items()}
-        best = max(
-            (key for key in arms if key[0] == "fixed"),
-            key=lambda key: (
-                metrics[key]["completed"], metrics[key]["goodput_per_min"] or 0,
-                -key[1],
-            ),
-        )
+        best = ("fixed", best_fixed_split({split: rows for (name, split), rows in arms.items() if name == "fixed"}))
         arm_keys = {name: (name, None) for name in ARMS}
         arm_keys["fixed"] = best
-        pairs = (("fixed", "shared"), ("shared", "relaxed"), *ORACLE_PAIRS)
+        pairs = (("fixed", "shared"), ("shared", "relaxed"), *ORACLE_PAIRS, *DIAGNOSTIC_PAIRS)
         comparisons.append({
             "scenario": scenario, "concurrency": concurrency, "seed_count": len(arms[best]),
             "best_fixed_inference_percent": best[1],
@@ -200,25 +204,30 @@ def write_report(
         "", "## Oracle 配对对照", "",
         "各项节省按左侧策略减去右侧策略计算。任务延迟、内存等待、重算和工具恢复使用双方均完成的同一批任务。"
         "配对 P95 差使用这批任务分别计算两组的 P95。磁盘等待为各组所有 I/O 的累计排队时间。", "",
+    ])
+    pair_header = [
         "| 场景 | 并发 | 对照 | 完成数变化 | 成对完成 | 累计延迟节省 秒 | 中位节省 秒 | P95 差 秒 |"
         " 内存等待节省 秒 | 重算节省 tokens | 工具恢复节省 秒 | 磁盘排队节省 秒 |",
         "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ])
-    for row in comparisons:
-        for baseline, candidate in ORACLE_PAIRS:
-            prefix = f"{baseline}_to_{candidate}_"
-            delta = row[f"{candidate}_completed"] - row[f"{baseline}_completed"]
-            disk = row[f"{baseline}_checkpoint_disk_queue_s"] - row[f"{candidate}_checkpoint_disk_queue_s"]
-            lines.append(
-                f"| {row['scenario']} | {row['concurrency']} | {baseline} → {candidate} | {delta:+d} |"
-                f" {row[prefix + 'matched_completed']} |"
-                f" {display(row[prefix + 'matched_e2e_saved_sum_s'], 1)} |"
-                f" {display(row[prefix + 'matched_e2e_saved_p50_s'], 1)} |"
-                f" {display(row[prefix + 'matched_p95_difference_s'], 1)} |"
-                f" {display(row[prefix + 'matched_memory_wait_saved_s'], 1)} |"
-                f" {display(row[prefix + 'matched_reprefill_tokens_saved'], 0)} |"
-                f" {display(row[prefix + 'matched_tool_restore_saved_s'], 1)} | {disk:.1f} |"
-            )
+    ]
+    for title, pairs in (("基线对比", ORACLE_PAIRS), ("消融与宽预算诊断", DIAGNOSTIC_PAIRS)):
+        lines.extend([f"### {title}", "", *pair_header])
+        for row in comparisons:
+            for reference, candidate in pairs:
+                prefix = f"{reference}_to_{candidate}_"
+                delta = row[f"{candidate}_completed"] - row[f"{reference}_completed"]
+                disk = row[f"{reference}_checkpoint_disk_queue_s"] - row[f"{candidate}_checkpoint_disk_queue_s"]
+                lines.append(
+                    f"| {row['scenario']} | {row['concurrency']} | {reference} → {candidate} | {delta:+d} |"
+                    f" {row[prefix + 'matched_completed']} |"
+                    f" {display(row[prefix + 'matched_e2e_saved_sum_s'], 1)} |"
+                    f" {display(row[prefix + 'matched_e2e_saved_p50_s'], 1)} |"
+                    f" {display(row[prefix + 'matched_p95_difference_s'], 1)} |"
+                    f" {display(row[prefix + 'matched_memory_wait_saved_s'], 1)} |"
+                    f" {display(row[prefix + 'matched_reprefill_tokens_saved'], 0)} |"
+                    f" {display(row[prefix + 'matched_tool_restore_saved_s'], 1)} | {disk:.1f} |"
+                )
+        lines.append("")
 
     lines.extend([
         "", "## 共享池准入与驱逐", "",

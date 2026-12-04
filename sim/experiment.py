@@ -17,9 +17,9 @@ from pathlib import Path
 from .config import Experiment, GIB, Profile, oracle_window_ticks, seconds, ticks
 from .engine import OFFLINE_POLICIES, Arrival, Policy, RunResult, Simulator
 from .offline_experiment import OfflineOptions, acceptance, comparison_rows, prepare, write_offline_report
-from .offline_oracle import completion_signature, replay_candidate, total_flow_ns
+from .offline_oracle import replay_candidate, total_flow_ns
 from .oracle_bound import require_cp_sat
-from .report import build_comparisons, quantile, write_report
+from .report import BASELINE_POLICIES, build_comparisons, quantile, write_report
 from .trace import Trace, load_traces
 
 PHASES = (
@@ -53,7 +53,6 @@ POLICY_ADMISSION = {
     "oracle_fifo": "global_fifo_with_resident_hits",
     "oracle": "bounded_lookahead_queue_reordering",
     "relaxed": "global_fifo_with_resident_hits",
-    "program_fifo3": "three_program_slots_with_shared_fifo",
     "oracle_offline_no_prefetch": "whole_trace_program_and_round_search",
     "oracle_offline": "whole_trace_program_and_round_search",
 }
@@ -63,7 +62,6 @@ POLICY_EVICTION = {
     "oracle_fifo": "bounded_lookahead_wait_or_reclaim",
     "oracle": "bounded_lookahead_wait_or_reclaim",
     "relaxed": "none",
-    "program_fifo3": "global_lru_whole_kv",
     "oracle_offline_no_prefetch": "whole_trace_whole_kv_or_tool",
     "oracle_offline": "whole_trace_whole_kv_or_tool_with_prefetch",
 }
@@ -125,8 +123,7 @@ def planned_work(trace: Trace) -> dict:
     }
 
 
-def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
-    offline = context.get("policy") in OFFLINE_POLICIES
+def measure_run(context: dict, result: RunResult, *, offline: bool = False) -> tuple[dict, list[dict]]:
     phases = (*PHASES, "program_wait") if offline else PHASES
     timers = (*RUN_TIMERS, *OFFLINE_RUN_TIMERS) if offline else RUN_TIMERS
     counters = (*RUN_COUNTS, *OFFLINE_RUN_COUNTS) if offline else RUN_COUNTS
@@ -203,16 +200,16 @@ def execute(
     config: Experiment, traces: tuple[Trace, ...], out: Path, quick: bool,
     offline: OfflineOptions | None = None,
 ) -> tuple[list[dict], list[dict], list[dict], dict[str, dict]]:
+    policies = [Policy("fixed", share) for share in config.inference_splits]
+    policies.append(Policy("shared"))
     if offline is None:
-        policies = [Policy("fixed", share) for share in config.inference_splits]
         policies.extend((
-            Policy("shared"),
             Policy("oracle_fifo", oracle_window_s=config.oracle_window_s),
             Policy("oracle", oracle_window_s=config.oracle_window_s),
             Policy("relaxed"),
         ))
     else:
-        policies = [Policy(name) for name in OFFLINE_POLICIES]
+        policies.extend(Policy(name) for name in OFFLINE_POLICIES)
     seeds = config.seeds[:1] if quick else config.seeds
     runs, jobs, workloads, profiles = [], [], [], {}
     selections = []
@@ -274,8 +271,8 @@ def execute(
                        if policy.uses_oracle else {}),
                 })
                 evaluations = 0
-                if prepared is not None and policy.name != OFFLINE_POLICIES[0]:
-                    if policy.name == OFFLINE_POLICIES[1]:
+                if prepared is not None and policy.name in OFFLINE_POLICIES:
+                    if policy.name == "oracle_offline_no_prefetch":
                         candidate, evaluations = prepared.no_prefetch, prepared.no_prefetch_rollouts
                     else:
                         candidate, evaluations = prepared.oracle, prepared.oracle_rollouts
@@ -285,10 +282,8 @@ def execute(
                         **asdict(candidate.schedule),
                     })
                 else:
-                    simulation = Simulator(profile, policy, arrivals, emit).run()
-                    if prepared is not None:
-                        assert completion_signature(simulation) == prepared.baseline
-                run, participants = measure_run(context, simulation)
+                    simulation = Simulator(profile, policy, arrivals, emit, measure_memory=prepared is not None).run()
+                run, participants = measure_run(context, simulation, offline=prepared is not None)
                 if prepared is not None:
                     run.update(
                         oracle_rollouts=evaluations,
@@ -332,7 +327,7 @@ def run_experiment(
             "experiment": asdict(config), "quick": quick,
             "policies": {name: {"admission": admission, "eviction": POLICY_EVICTION[name]}
                          for name, admission in POLICY_ADMISSION.items()
-                         if (name in OFFLINE_POLICIES) == (offline is not None)},
+                         if name in BASELINE_POLICIES or (name in OFFLINE_POLICIES) == (offline is not None)},
         }
         if offline is not None:
             run_config["offline_oracle"] = asdict(offline)
@@ -347,8 +342,16 @@ def run_experiment(
         write_csv(out / "comparisons.csv", comparisons)
         summary = {}
         if offline is not None:
-            summary = acceptance(comparisons, quick)
-            write_offline_report(out / "report.md", comparisons, summary, offline)
+            summaries = {
+                name: acceptance([row for row in comparisons if row["baseline_policy"] == name], quick)
+                for name in BASELINE_POLICIES
+            }
+            write_offline_report(out / "report.md", comparisons, summaries, offline)
+            verdicts = {value["acceptance"] for value in summaries.values()}
+            summary = {
+                "acceptance": "failed" if "failed" in verdicts else next(iter(verdicts)),
+                "by_baseline": summaries,
+            }
         else:
             write_report(out / "report.md", config, traces, comparisons, len(runs), quick)
         write_json(out / "status.json", {
