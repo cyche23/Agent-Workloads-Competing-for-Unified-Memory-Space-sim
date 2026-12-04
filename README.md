@@ -110,3 +110,13 @@ python -m sim plot-memory \
 `memory_minute.csv` 保存图中的区间和均值，以及以 0–1 表示的每分钟执行占用与驻留占用之比。`memory_timeline.csv` 保存计算前的事件时点与内存快照。CSV 使用纳秒和字节。
 
 `--case` 可多次指定，case ID 见运行目录的 `runs.csv`。对旧运行（如 `results/v1`）加 `--resident-only` 可生成物理驻留曲线，其执行数据列为空。每次输出到新目录。
+
+## 平均 trace 端到端时延可视化
+
+使用 `requirements-viz.txt` 中的绘图依赖，从已有仿真输出生成 `mean_trace_e2e.png`。
+
+```bash
+python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
+```
+
+每个场景按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、并发度和策略下的每次 trace 重放等权计入均值。

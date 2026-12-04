@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .config import Experiment
 from .experiment import run_experiment
+from .latency_plot import plot_latency
 from .memory_plot import plot_memory
 from .offline_experiment import OfflineOptions
 
@@ -28,10 +29,17 @@ def main() -> None:
     plot.add_argument("--case", action="append", required=True, help="case ID to plot (repeatable)")
     plot.add_argument("--out", type=Path, required=True, help="new plot directory")
     plot.add_argument("--resident-only", action="store_true", help="plot physical memory from a legacy log")
+    latency = subcommands.add_parser("plot-latency", help="compare mean trace end-to-end latency by strategy")
+    latency.add_argument("--run", type=Path, action="append", required=True,
+                         help="run directory containing agents.csv (repeat for matched samples)")
+    latency.add_argument("--out", type=Path, required=True, help="new plot directory")
     args = parser.parse_args()
     try:
         if args.command == "plot-memory":
             plot_memory(args.run, args.case, args.out, args.resident_only)
+            return
+        if args.command == "plot-latency":
+            plot_latency(args.run, args.out)
             return
         config = runpy.run_path(str(args.config)).get("CONFIG")
         if not isinstance(config, Experiment):
