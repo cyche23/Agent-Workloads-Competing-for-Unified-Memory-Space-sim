@@ -1,4 +1,5 @@
 import itertools
+import json
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -43,15 +44,21 @@ class OfflineOracleTests(unittest.TestCase):
             sensitivity_prefix_fraction=1, sensitivity_restore_factors=(),
         )
         with TemporaryDirectory() as directory:
-            runs, _, _, _ = execute(config, traces, Path(directory), False, OfflineOptions(rollouts=1, bound="analytic"))
+            out = Path(directory)
+            runs, _, _, _ = execute(config, traces, out, False)
+            schedules = json.loads((out / "oracle_schedules.json").read_text(encoding="utf-8"))
         self.assertEqual({row["policy"] for row in runs}, {
-            "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline",
+            "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline", "relaxed",
+        })
+        self.assertEqual({schedule["case_id"] for schedule in schedules}, {
+            row["case_id"] for row in runs if row["oracle_rollouts"] > 0
         })
         rows = comparison_rows(runs)
         burst = {row["baseline_policy"]: row for row in rows if row["scenario"] == "burst"}
         self.assertEqual(burst["fixed"]["baseline_inference_percent"], 75)
         self.assertEqual(burst["fixed"]["baseline_completed"], 2)
-        self.assertEqual(burst["shared"]["outcome"], "tie")
+        self.assertEqual(burst["shared"]["outcome"], "win")
+        self.assertEqual(burst["shared"]["bound_status"], "analytic")
         self.assertGreater(burst["shared"]["baseline_active_utilization"], 0)
         tight = {row["baseline_policy"]: row for row in rows if row["scenario"].startswith("dram_")}
         self.assertEqual(tight["fixed"]["outcome"], "incomplete")

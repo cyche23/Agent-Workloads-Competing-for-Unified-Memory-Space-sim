@@ -15,7 +15,7 @@ from .report import best_fixed_split
 @dataclass(frozen=True)
 class OfflineOptions:
     rollouts: int = DEFAULT_ROLLOUTS
-    bound: str = "cp-sat"
+    bound: str = "analytic"
     solve_s: float = DEFAULT_SOLVE_S
     workers: int = 1
 
@@ -154,6 +154,7 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
     lines = [
         "# 全轨迹 Oracle",
         "",
+        "`oracle_offline_no_prefetch` 搜索准入和驱逐调度，`oracle_offline` 还会搜索工具与 KV 预取。",
         "固定分区和共享池使用与 oracle 相同的 DRAM、GPU、磁盘和到达序列。"
         "固定分区按场景和并发度汇总各 seed，依次按完成数、goodput 择优，同分取较小的推理份额。",
         "每个任务从原始到达计时。仅在对比双方都完成全部任务时计算累计时延节省。"

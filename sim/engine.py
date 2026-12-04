@@ -7,7 +7,7 @@ from itertools import chain, count, islice
 from math import ceil
 from typing import Callable, Literal
 
-from .config import DEFAULT_ORACLE_WINDOW_S, Profile, TICKS_PER_SECOND, oracle_window_ticks, ticks
+from .config import Profile, TICKS_PER_SECOND, ticks
 from .trace import Round, Trace
 
 Side = Literal["kv", "tool"]
@@ -19,18 +19,12 @@ BUSY_SLOTS = ("evicting", "prefetching")
 
 @dataclass(frozen=True)
 class Policy:
-    name: Literal["fixed", "shared", "relaxed", "oracle_fifo", "oracle",
-                  "oracle_offline_no_prefetch", "oracle_offline"]
+    name: Literal["fixed", "shared", "relaxed", "oracle_offline_no_prefetch", "oracle_offline"]
     inference_percent: int | None = None
-    oracle_window_s: float = DEFAULT_ORACLE_WINDOW_S
 
     @property
     def global_queue(self) -> bool:
         return self.name != "fixed"
-
-    @property
-    def uses_oracle(self) -> bool:
-        return self.name in ("oracle_fifo", "oracle")
 
     @property
     def queues_programs(self) -> bool:
@@ -42,11 +36,8 @@ class Policy:
                 raise ValueError("fixed policy requires an inference percentage in (0, 100)")
             kv = dynamic_bytes * self.inference_percent // 100
             return {"kv": kv, "tool": dynamic_bytes - kv}
-        if (self.name not in ("shared", "relaxed", "oracle_fifo", "oracle", *OFFLINE_POLICIES)
-                or self.inference_percent is not None):
+        if self.name not in ("shared", "relaxed", *OFFLINE_POLICIES) or self.inference_percent is not None:
             raise ValueError("invalid policy or inference percentage")
-        if self.uses_oracle:
-            oracle_window_ticks(self.oracle_window_s)
         return None
 
 
@@ -162,11 +153,6 @@ class Simulator:
         self.last_batch = "decode"
         self.disk_free_at = 0
         self.kv_prefetch_inflight = False
-        self.oracle = None
-        if policy.uses_oracle:
-            from .oracle import Oracle
-
-            self.oracle = Oracle(profile, policy, arrivals)
         for job in sorted(self.jobs, key=lambda job: job.id):
             if policy.queues_programs:
                 self.schedule(job.arrival.at_ns, self.queue_program, job, priority=1)
@@ -296,9 +282,6 @@ class Simulator:
         self.admit_requests()
 
     def admit_requests(self, choose: Callable[[deque[Request], Request | None], bool | None] | None = None) -> None:
-        if self.oracle is not None:
-            self.oracle.admit(self)
-            return
         if self.policy.global_queue:
             queue = self.waiting["global"]
             while queue:
@@ -790,8 +773,7 @@ class Simulator:
             self.next_gpu_phase(job)
 
     def replay(
-        self, until: int | None = None, *, defer_admission: Callable[[], bool] | None = None,
-        admission: Callable[[], None] | None = None,
+        self, until: int | None = None, *, admission: Callable[[], None] | None = None,
     ) -> bool:
         """Advance through events, returning whether the event stream drained by the cutoff."""
         admit = self.admit if admission is None else admission
@@ -799,9 +781,7 @@ class Simulator:
             while self.events and self.events[0][0] == self.now:
                 _, _, _, callback, args = heapq.heappop(self.events)
                 callback(*args)
-            if defer_admission is None or not defer_admission():
-                defer_admission = None
-                admit()
+            admit()
             if self.events and self.events[0][0] == self.now:
                 continue
             self.dispatch()

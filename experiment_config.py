@@ -15,7 +15,7 @@ CONFIG = Experiment(
         # Aggregate token/s indexed by batch size 1 through 8. Only size 1
         # is anchored to the historical Jetson replay.
         prefill_tps=(6000, 6375, 6750, 6750, 6750, 6750, 6750, 6750),
-        decode_tps=(36, 72, 80, 88, 96, 104, 112, 120),
+        decode_tps=(32, 40, 40, 40, 40, 40, 40, 40),
         max_batch=8,
         prefill_chunk_tokens=2048,
         kv_evict_s=0.200,
@@ -27,7 +27,7 @@ CONFIG = Experiment(
         tool_restore_peak_mib=376.125,
         prefix_fraction=1.0,
     ),
-    concurrency=(1, 2, 3, 4, 6, 8),
+    concurrency=(4, 6, 8),
     inference_splits=(50, 60, 70, 80, 90, 95),
     seeds=(0, 1, 2),
     stagger_max_s=10,

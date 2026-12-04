@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 Python 3.10 或更新版本。仿真使用标准库，可在普通主机运行。参数入口为 [experiment_config.py](experiment_config.py)，默认加载配置文件旁的 [trace/](trace/)。
+需要 Python 3.10 或更新版本。默认仿真和解析时延下界使用标准库。参数入口为 [experiment_config.py](experiment_config.py)，默认加载配置文件旁的 [trace/](trace/)。
 运行单元测试
 ```bash
 python3 -m unittest discover -s tests -v
@@ -31,25 +31,18 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 - 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO。队首容量不足时，全局 LRU 可以驱逐任意空闲 KV 或工具环境，实际释放后再准入。宽预算组使用相同的准入次序。
 - 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
 
-## 同预算 Oracle
-
-- `oracle_fifo` 沿用共享池的 FIFO 和驻留命中直通，在队首遇到内存阻塞时比较等待自然释放与跨侧驱逐。`oracle` 同时比较让其他已提交请求先准入的收益，包括冷请求和需要恢复的请求。参与重排的候选取 FIFO 前八个，以及共享池本来会直通的请求。
-- 每个回收候选从两侧空闲状态里选出足以覆盖缺口的一组。选取顺序分别使用 LRU、预计释放时间、单位释放字节的释放与恢复代价。队尾请求发起回收时，释放的额度保留给该请求，直到事务完成。
-- 每种动作从当前状态独立预演一次，随后按共享池规则继续。窗口默认 30 秒，可在实验配置中设置 `oracle_window_s`。预演可读取窗口内的未来到达和轨迹，遵守 DRAM、GPU 和磁盘账本。评分先比较预测失败数，再比较累计未完成时间加剩余服务时间估计。后者包括窗口末的 KV 重算和工具恢复负担。每次只执行代价最低的动作，同分优先选择共享池的动作。
-- 两种 oracle 都与固定分区和共享池进行同预算对比。`oracle_fifo → oracle` 是准入调度的消融对比。宽预算组用于诊断放宽容量的影响。
-
 ## 全轨迹 Oracle 与优化上界
 
-在项目专用 Python 环境安装 `requirements-oracle.txt` 后运行以下命令。使用 `--oracle-bound analytic` 可用标准库单独运行解析下界。
+`sim run` 默认运行两个全轨迹 oracle 变体。`--offline-oracle` 仍可用于旧命令。要计算 CP-SAT 下界，先在项目专用 Python 环境安装 `requirements-oracle.txt`，再指定 `--oracle-bound cp-sat`。
 
 ```bash
 python -m sim run --config experiment_config.py --out results/offline-oracle-quick \
-  --offline-oracle --quick --oracle-rollouts 128
+  --quick --oracle-rollouts 128
 python -m sim run --config experiment_config.py --out results/offline-oracle-full \
-  --offline-oracle
+  --oracle-bound cp-sat
 ```
 
-同一 workload 在相同动态 DRAM 预算下运行两类基线和两个全轨迹 oracle 变体。
+每个 workload 运行两类同预算基线、两个全轨迹 oracle 变体和一个宽预算诊断组。
 
 | 策略 | 作用 |
 | --- | --- |
@@ -57,10 +50,11 @@ python -m sim run --config experiment_config.py --out results/offline-oracle-ful
 | `shared` | 使用同预算共享池、统一 FIFO、驻留命中直通和全局 LRU。 |
 | `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。 |
 | `oracle_offline` | 加入工具 checkpoint 预取和 KV 前缀提前重算，并将无预取组的获选调度作为候选。 |
+| `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
 
 搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。工具预取走现有 FIFO 磁盘，计入恢复峰值并在恢复后只保留工具常驻量。KV 预取用空闲 GPU 重算下一轮可复用的前缀，计入预留和重算时间。需求批次仍使用既有 GPU 调度，工具执行和新 token 计算按 trace 顺序推进。`--oracle-rollouts` 默认为每个变体、每个 workload 512 次完整回放，`--oracle-workers` 控制并行 workload 数。
 
-累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。解析下界使用任务的必做依赖链及单 GPU 必做工作量。默认的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`--oracle-solve-s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
+累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链及单 GPU 必做工作量。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`--oracle-solve-s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
 
 完整运行汇总 `burst`、`staggered` 的所有并发度和 seed，并按基线分别验收。双方均完成全部任务且累计 `U < B` 时，该基线的对比通过。`comparisons.csv` 每个 workload 有两条基线对比记录，含实际固定分区比例、整数纳秒结果、上下界、完成数、失败原因和利用率。配对双方均全量完成时才计算 `B−U`。`oracle_schedules.json` 与 `events.jsonl.gz` 记录获选动作及其实际回放。`status.json` 的 `by_baseline` 记录各基线的汇总结论。替换实验 config 或 trace 后可直接使用同一命令重新生成到达、候选和下界。
 
@@ -71,8 +65,9 @@ python -m sim run --config experiment_config.py --out results/offline-oracle-ful
 | `config.json`、`sources.json` | 生效参数、场景配置、契约版本、轨迹来源和输入 SHA-256 |
 | `traces.json`、`workloads.json` | 归一化轨迹、内存证据与前缀覆盖信息、各对照组共用的到达清单 |
 | `runs.csv`、`agents.csv` | 逐 seed 的运行和 Agent 指标、失败原因、队首和队尾等待、驻留命中直通和 oracle 越序准入 |
-| `events.jsonl.gz` | 纳秒粒度的事件、内存账本、跨侧驱逐，以及 oracle 候选、预测代价和最终选择 |
-| `comparisons.csv`、`report.md` | 最佳固定分区、累计配对延迟节省、尾延迟、吞吐和开销归因 |
+| `events.jsonl.gz` | 纳秒粒度的回放事件、内存账本、驱逐和预取 |
+| `oracle_schedules.json` | 两个 oracle 变体的获选调度和回放次数 |
+| `comparisons.csv`、`report.md` | 最佳固定分区、累计端到端时延、同预算基线对比和最优性差距上界 |
 
 Goodput 的分母为首个到达到最后一个任务终态之间的时间。部分失败时结合完成数和成对完成样本一起解读。结果是当前假设下的仿真证据。真实设备的内存占用、批吞吐和恢复开销仍需独立校准。
 
@@ -117,6 +112,8 @@ python -m sim plot-memory \
 
 ```bash
 python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
+
+python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/offline-oracle-quick-latency"
 ```
 
 每个场景按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、并发度和策略下的每次 trace 重放等权计入均值。
