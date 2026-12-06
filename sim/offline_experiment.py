@@ -106,26 +106,25 @@ def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
     }
 
 
-def acceptance(rows: list[dict], *, evaluate: bool, primary_scenarios: tuple[str, ...]) -> dict:
-    primary = [row for row in rows if row["scenario"] in primary_scenarios]
+def acceptance(rows: list[dict], *, evaluate: bool) -> dict:
     summary = {
         "acceptance": "not_evaluated",
-        "primary_workloads": len(primary),
-        "submitted": sum(row["submitted"] for row in primary),
-        **{field: sum(row[field] for row in primary) for field in ("baseline_completed", "oracle_completed")},
-        **{field: sum(row["outcome"] == outcome for row in primary)
+        "primary_workloads": len(rows),
+        "submitted": sum(row["submitted"] for row in rows),
+        **{field: sum(row[field] for row in rows) for field in ("baseline_completed", "oracle_completed")},
+        **{field: sum(row["outcome"] == outcome for row in rows)
            for field, outcome in (("wins", "win"), ("ties", "tie"), ("losses", "loss"),
                                   ("incomplete_workloads", "incomplete"))},
     }
-    if not evaluate or not primary:
+    if not evaluate or not rows:
         return summary
     summary["acceptance"] = "failed"
-    if any(row["outcome"] == "incomplete" for row in primary):
+    if any(row["outcome"] == "incomplete" for row in rows):
         return summary
 
     for field in ("baseline_total_e2e_ns", "oracle_total_e2e_ns", "latency_lower_bound_ns",
                   "realized_savings_ns", "max_savings_ns", "remaining_gap_ns"):
-        summary[field] = sum(row[field] for row in primary)
+        summary[field] = sum(row[field] for row in rows)
     if summary["realized_savings_ns"] > 0:
         summary["acceptance"] = "passed"
     if summary["baseline_total_e2e_ns"]:
@@ -146,9 +145,9 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
         "",
         "`oracle_offline_no_prefetch` 搜索准入和驱逐调度，`oracle_offline` 还会搜索工具与 KV 预取。",
         "固定分区和共享池使用与 oracle 相同的 DRAM、GPU、磁盘和到达序列。"
-        "固定分区按场景和并发度汇总各 seed，依次按完成数、goodput 择优，同分取较小的推理份额。",
+        "固定分区按并发度汇总各 seed，依次按完成数、goodput 择优，同分取较小的推理份额。",
         "每个任务从原始到达计时。仅在对比双方都完成全部任务时计算累计时延节省。"
-        "主矩阵统计覆盖运行计划中标记为主实验的场景、并发度与 seed。",
+        "主矩阵统计覆盖 burst 的所有并发度与 seed，所有任务在时刻 0 同时到达。",
         f"每个 oracle 变体的回放预算为 {options.rollouts}，下界方法为 `{options.bound}`。",
         "",
     ]

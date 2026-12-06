@@ -28,14 +28,14 @@ class CaseResult:
 
 
 def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: ResultWriter) -> CaseResult:
-    profile, arrivals = case.scenario.profile, case.arrivals
+    profile, arrivals = plan.config.experiment.profile, case.arrivals
     runs, jobs, selections = [], [], []
     for policy in plan.policies:
         suffix = f"fixed{policy.inference_percent}" if policy.name == "fixed" else policy.name
         case_id = f"{case.workload_id}/{suffix}"
         emit = writer.logger(case_id)
         context = {
-            "case_id": case_id, "workload_id": case.workload_id, "scenario": case.scenario.name,
+            "case_id": case_id, "workload_id": case.workload_id, "scenario": "burst",
             "concurrency": case.concurrency, "seed": case.seed, "policy": policy.name,
             "inference_percent": policy.inference_percent,
             "dynamic_budget_bytes": profile.capacity,
@@ -79,19 +79,20 @@ def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: 
 def execute(plan: RunPlan, writer: ResultWriter) -> tuple[list[dict], list[dict]]:
     runs, jobs, selections = [], [], []
     workers = plan.config.execution.workers
+    profile = plan.config.experiment.profile
     with ExitStack() as stack:
         executor = None
         if workers > 1:
             executor = stack.enter_context(ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")))
         stack.enter_context(writer.event_stream())
-        futures = [executor.submit(prepare, case.scenario.profile, case.arrivals, plan.config.oracle)
+        futures = [executor.submit(prepare, profile, case.arrivals, plan.config.oracle)
                    for case in plan.cases] if executor else []
         try:
             for index, case in enumerate(plan.cases):
-                print(f"{case.workload_id} · {case.scenario.profile.dram_gib:g} GiB · "
+                print(f"{case.workload_id} · {profile.dram_gib:g} GiB · "
                       f"{index + 1}/{len(plan.cases)}", file=sys.stderr, flush=True)
                 prepared = (futures[index].result() if executor else
-                            prepare(case.scenario.profile, case.arrivals, plan.config.oracle))
+                            prepare(profile, case.arrivals, plan.config.oracle))
                 result = execute_case(case, plan, prepared, writer)
                 runs.extend(result.runs)
                 jobs.extend(result.jobs)
@@ -124,9 +125,9 @@ def run_experiment(
             "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
         })
         writer.json("config.json", {
-            "schema_version": 2, **asdict(plan.config), "quick": quick,
+            "schema_version": 3, **asdict(plan.config), "quick": quick,
             "policies": {name: asdict(spec) for name, spec in POLICY_SPECS.items()},
-            "profiles_by_scenario": plan.profiles(),
+            "profiles_by_scenario": {"burst": asdict(plan.config.experiment.profile)},
         })
         writer.json("traces.json", [asdict(trace) for trace in traces])
         writer.json("workloads.json", plan.workloads())
@@ -138,7 +139,7 @@ def run_experiment(
         writer.csv("comparisons.csv", comparisons)
         summaries = {
             name: acceptance([row for row in comparisons if row["baseline_policy"] == name],
-                             evaluate=plan.evaluate_acceptance, primary_scenarios=plan.primary_scenarios)
+                             evaluate=plan.evaluate_acceptance)
             for name in BASELINE_POLICIES
         }
         write_offline_report(out / "report.md", comparisons, summaries, plan.config.oracle)

@@ -28,8 +28,6 @@ def experiment() -> Experiment:
     )
     return Experiment(
         Sources(ROOT / "trace"), profile, concurrency=(2,), inference_splits=(50, 75), seeds=(0, 1),
-        stagger_max_s=1, sensitivity_concurrency=(2,), sensitivity_dram_gib=(3 / GIB,),
-        sensitivity_prefix_fraction=1, sensitivity_restore_factors=(),
     )
 
 
@@ -87,17 +85,22 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(quick.config.oracle.rollouts, 16)
         self.assertEqual(quick.manifest()["max_search_rollouts"], 64)
         full = build_plan(config, traces())
-        self.assertEqual(len(full.cases), 12)
+        self.assertEqual([case.workload_id for case in full.cases], [
+            "burst/n2/seed0", "burst/n2/seed1", "burst/n3/seed0", "burst/n3/seed1",
+        ])
         self.assertTrue(full.evaluate_acceptance)
-        self.assertEqual(full.primary_scenarios, ("burst", "staggered"))
-        self.assertEqual(full.config.execution.workers, 8)
+        self.assertEqual(full.manifest()["scenario"], "burst")
+        self.assertEqual(full.config.execution.workers, 4)
         self.assertEqual(full.workloads(), build_plan(config, traces()).workloads())
+        for case in full.cases:
+            self.assertTrue(all(arrival.at_ns == 0 for arrival in case.arrivals))
+            self.assertEqual([arrival.trace.instance for arrival in case.arrivals],
+                             [traces()[(index + case.seed) % 2].instance for index in range(case.concurrency)])
 
-    def test_plan_rejects_empty_inputs_and_invalid_derived_profiles(self):
+    def test_plan_rejects_empty_inputs_and_invalid_profiles(self):
         with self.assertRaisesRegex(ValueError, "at least one trace"):
             build_plan(experiment(), ())
-        exp = replace(experiment(), sensitivity_dram_gib=(0.5 / GIB,),
-                      profile=replace(experiment().profile, static_gib=1 / GIB))
+        exp = replace(experiment(), profile=replace(experiment().profile, static_gib=4 / GIB))
         with self.assertRaisesRegex(ValueError, "total DRAM must exceed static memory"):
             build_plan(exp, traces())
 
@@ -155,7 +158,7 @@ class ExperimentTests(unittest.TestCase):
                 "from experiment_config import CONFIG as BASE\n"
                 "from sim.config import ExecutionConfig, OracleConfig\n"
                 "CONFIG = replace(BASE, experiment=replace(BASE.experiment, concurrency=(1, 2), "
-                "inference_splits=(90,), seeds=(0,), sensitivity_concurrency=()), "
+                "inference_splits=(90,), seeds=(0,)), "
                 "oracle=OracleConfig(rollouts=1), execution=ExecutionConfig(workers=None))\n"
             )
             out = root / "run"
@@ -169,9 +172,12 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(status["cases"], 10)
             self.assertEqual(status["acceptance"], "not_evaluated")
             config = json.loads((out / "config.json").read_text())
-            self.assertEqual(config["schema_version"], 2)
+            self.assertEqual(config["schema_version"], 3)
+            self.assertEqual(set(config["profiles_by_scenario"]), {"burst"})
             self.assertEqual(config["oracle"]["rollouts"], 1)
             plan = json.loads((out / "plan.json").read_text())
+            self.assertEqual(plan["schema_version"], 2)
+            self.assertEqual(plan["scenario"], "burst")
             self.assertEqual(plan["final_replays"], 10)
             self.assertEqual(plan["workers"], min(2, config["execution"]["workers"]))
             for name in ("runs.csv", "agents.csv", "comparisons.csv", "report.md", "sources.json"):
@@ -179,6 +185,11 @@ class ExperimentTests(unittest.TestCase):
             with gzip.open(out / "events.jsonl.gz", "rt") as stream:
                 events = [json.loads(line) for line in stream]
             self.assertEqual(sum(event["event"] == "drained" for event in events), 10)
+            starts = [event for event in events if event["event"] == "case_start"]
+            self.assertEqual({event["scenario"] for event in starts}, {"burst"})
+            workloads = json.loads((out / "workloads.json").read_text())
+            self.assertTrue(all(arrival["arrival_ns"] == 0
+                                for workload in workloads for arrival in workload["arrivals"]))
 
     def test_removed_oracle_flags_report_a_usage_error(self):
         completed = subprocess.run(

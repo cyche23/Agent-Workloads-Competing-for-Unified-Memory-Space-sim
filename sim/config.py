@@ -90,16 +90,11 @@ class Experiment:
     concurrency: tuple[int, ...]
     inference_splits: tuple[int, ...]
     seeds: tuple[int, ...]
-    stagger_max_s: float
-    sensitivity_concurrency: tuple[int, ...]
-    sensitivity_dram_gib: tuple[float, ...]
-    sensitivity_prefix_fraction: float
-    sensitivity_restore_factors: tuple[float, ...]
 
     def validate(self) -> None:
         self.sources.validate()
         self.profile.validate()
-        for field in ("concurrency", "inference_splits", "seeds", "sensitivity_concurrency"):
+        for field in ("concurrency", "inference_splits", "seeds"):
             values = getattr(self, field)
             if any(type(value) is not int for value in values) or len(set(values)) != len(values):
                 raise ValueError(f"{field} must contain unique integers")
@@ -107,15 +102,6 @@ class Experiment:
             raise ValueError("configure positive concurrency and at least one seed")
         if not self.inference_splits or any(not 0 < x < 100 for x in self.inference_splits):
             raise ValueError("inference_splits must contain percentages in (0, 100)")
-        if any(x not in self.concurrency for x in self.sensitivity_concurrency):
-            raise ValueError("sensitivity_concurrency must be a subset of concurrency")
-        if not isfinite(self.stagger_max_s) or self.stagger_max_s < 0:
-            raise ValueError("stagger_max_s must be finite and nonnegative")
-        if not 0 <= self.sensitivity_prefix_fraction <= 1:
-            raise ValueError("sensitivity_prefix_fraction must be in [0, 1]")
-        for values in (self.sensitivity_dram_gib, self.sensitivity_restore_factors):
-            if len(set(values)) != len(values) or any(not isfinite(x) or x <= 0 for x in values):
-                raise ValueError("sensitivity values must be unique, finite and positive")
 
 
 @dataclass(frozen=True)

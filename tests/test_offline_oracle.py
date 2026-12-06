@@ -1,6 +1,7 @@
 import itertools
 import json
 import unittest
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,14 +43,17 @@ class OfflineOracleTests(unittest.TestCase):
         traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
         config = Experiment(
             Sources(Path("trace")), profile(4), concurrency=(2,), inference_splits=(50, 75), seeds=(0,),
-            stagger_max_s=0, sensitivity_concurrency=(2,), sensitivity_dram_gib=(3 / GIB,),
-            sensitivity_prefix_fraction=1, sensitivity_restore_factors=(),
         )
         with TemporaryDirectory() as directory:
             out = Path(directory)
             plan = build_plan(RunConfig(config, execution=ExecutionConfig(workers=1)), traces)
             runs, _ = execute(plan, ResultWriter(out))
             schedules = json.loads((out / "oracle_schedules.json").read_text(encoding="utf-8"))
+            tight_out = out / "tight"
+            tight_out.mkdir()
+            tight_plan = build_plan(RunConfig(replace(config, profile=profile(3)),
+                                             execution=ExecutionConfig(workers=1)), traces)
+            tight_runs, _ = execute(tight_plan, ResultWriter(tight_out))
         self.assertEqual({row["policy"] for row in runs}, {
             "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline", "relaxed",
         })
@@ -63,12 +67,12 @@ class OfflineOracleTests(unittest.TestCase):
         self.assertEqual(burst["shared"]["outcome"], "win")
         self.assertEqual(burst["shared"]["bound_status"], "analytic")
         self.assertGreater(burst["shared"]["baseline_active_utilization"], 0)
-        tight = {row["baseline_policy"]: row for row in rows if row["scenario"].startswith("dram_")}
+        tight = {row["baseline_policy"]: row for row in comparison_rows(tight_runs)}
         self.assertEqual(tight["fixed"]["outcome"], "incomplete")
         self.assertIsNone(tight["fixed"]["realized_savings_ns"])
         self.assertEqual(tight["shared"]["baseline_completed"], 2)
         shared = [row for row in rows if row["baseline_policy"] == "shared"]
-        self.assertEqual(acceptance(shared, evaluate=True, primary_scenarios=("burst", "staggered"))["primary_workloads"], 2)
+        self.assertEqual(acceptance(shared, evaluate=True)["primary_workloads"], 1)
         subset = comparison_rows([row for row in runs if row["policy"] != "fixed"])
         self.assertEqual(subset, shared)
 

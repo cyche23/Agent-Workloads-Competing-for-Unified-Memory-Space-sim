@@ -18,7 +18,6 @@ class TraceLatencyTests(unittest.TestCase):
                     ("burst", 2, "burst/n2/seed0/shared", "completed", 0),
                     ("burst", 2, "burst/n2/seed0/shared", "completed", 4),
                     ("burst", 2, "burst/n2/seed0/fixed50", "memory_limit", 4),
-                    ("staggered", 2, "staggered/n2/seed0/shared", "completed", 12),
                 ],
                 [
                     ("burst", 2, "burst/n2/seed0/fixed90", "completed", 6),
@@ -40,5 +39,4 @@ class TraceLatencyTests(unittest.TestCase):
                     (2, "fixed50"): TraceLatency(None, 0, 1),
                     (4, "shared"): TraceLatency(8, 1, 1),
                 },
-                "staggered": {(2, "shared"): TraceLatency(12, 1, 1)},
             })

@@ -15,7 +15,7 @@ sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
 python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 ```
 
-每次运行指定一个新目录。加上 `--quick` 时，使用第一个 seed 运行 `concurrency` 中所有并发度的 `burst` 场景，跳过 `staggered` 和敏感性分析，也不做完整矩阵验收。搜索预算保持配置值；需要更短的试跑时，在配置文件中降低 `oracle.rollouts`。每进入一个场景会打印进度，`status.json` 记录执行状态。
+仿真仅运行 `burst`：每个 workload 的所有任务在时刻 0 同时到达。每次运行指定一个新目录。完整运行覆盖 `concurrency` 与 `seeds` 的所有组合；加上 `--quick` 时只使用第一个 seed，并跳过完整矩阵验收。搜索预算保持配置值；需要更短的试跑时，在配置文件中降低 `oracle.rollouts`。每进入一个 workload 会打印进度，`status.json` 记录执行状态。
 
 ## 配置与运行计划
 
@@ -23,13 +23,13 @@ python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
 
 | 配置分组 | 内容 |
 | --- | --- |
-| `experiment` | `Experiment`：轨迹来源、设备标定、并发度、seed、固定分区和敏感性分析 |
+| `experiment` | `Experiment`：轨迹来源、设备标定、并发度、seed 和固定分区比例 |
 | `oracle` | `OracleConfig`：`rollouts=512`、`bound="analytic"`、`solve_s=20` |
 | `execution` | `ExecutionConfig`：`workers=None` 表示自动选择最多 8 个进程，并限制到实际 workload 数量；`workers=1` 为串行 |
 
 CLI 与 Python API 使用同一套默认值和校验。旧的 `CONFIG = Experiment(...)` 文件仍然可以加载，Oracle 和执行配置使用默认值。旧命令中的 `--offline-oracle` 已删除；`--oracle-rollouts`、`--oracle-bound`、`--oracle-solve-s` 分别迁入 `oracle` 的同名字段，`--oracle-workers` 迁入 `execution.workers`。
 
-开始搜索前会保存生效的 `config.json`、归一化的 `traces.json`、到达清单 `workloads.json` 和运行计划 `plan.json`。计划记录模式、主实验场景、实际进程数、workload 数、最终回放数和搜索回放上限。搜索失败时这些输入仍然保留。当前样例完整矩阵有 54 个 workload、540 次最终回放；quick 有 3 个 workload、30 次最终回放。
+开始搜索前会保存生效的 `config.json`、归一化的 `traces.json`、到达清单 `workloads.json` 和运行计划 `plan.json`。计划记录模式、`burst` 场景、实际进程数、workload 数、最终回放数和搜索回放上限。搜索失败时这些输入仍然保留。当前样例完整矩阵有 9 个 workload、90 次最终回放；quick 有 3 个 workload、30 次最终回放。
 
 ## 接入其他轨迹
 
@@ -64,7 +64,7 @@ python -m sim run --config experiment_config.py --out results/offline-oracle-ful
 
 | 策略 | 作用 |
 | --- | --- |
-| `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个场景和并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
+| `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
 | `shared` | 使用同预算共享池、统一 FIFO、驻留命中直通和全局 LRU。 |
 | `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。 |
 | `oracle_offline` | 加入工具 checkpoint 预取和 KV 前缀提前重算，并将无预取组的获选调度作为候选。 |
@@ -74,7 +74,7 @@ python -m sim run --config experiment_config.py --out results/offline-oracle-ful
 
 累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链及单 GPU 必做工作量。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`oracle.solve_s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
 
-完整运行汇总 `burst`、`staggered` 的所有并发度和 seed，并按基线分别验收。双方均完成全部任务且累计 `U < B` 时，该基线的对比通过。`comparisons.csv` 每个 workload 有两条基线对比记录，含实际固定分区比例、整数纳秒结果、上下界、完成数、失败原因和利用率。配对双方均全量完成时才计算 `B−U`。`oracle_schedules.json` 与 `events.jsonl.gz` 记录获选动作及其实际回放。`status.json` 的 `by_baseline` 记录各基线的汇总结论。替换实验 config 或 trace 后可直接使用同一命令重新生成到达、候选和下界。
+完整运行汇总 `burst` 的所有并发度和 seed，并按基线分别验收。双方均完成全部任务且累计 `U < B` 时，该基线的对比通过。`comparisons.csv` 每个 workload 有两条基线对比记录，含实际固定分区比例、整数纳秒结果、上下界、完成数、失败原因和利用率。配对双方均全量完成时才计算 `B−U`。`oracle_schedules.json` 与 `events.jsonl.gz` 记录获选动作及其实际回放。`status.json` 的 `by_baseline` 记录各基线的汇总结论。替换实验 config 或 trace 后可直接使用同一命令重新生成到达、候选和下界。
 
 ## 结果
 
@@ -142,14 +142,14 @@ python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/o
 | 模块 | 职责 |
 | --- | --- |
 | `sim/config.py` | 配置类型、默认值、兼容加载与校验 |
-| `sim/plan.py` | `Scenario`、`WorkloadCase`、`RunPlan` 和确定性的到达生成 |
+| `sim/plan.py` | `WorkloadCase`、`RunPlan` 和时刻 0 同时到达的 burst 工作负载生成 |
 | `sim/policies.py` | 策略行为、说明、默认矩阵及 `ComparisonSpec` 比较关系 |
 | `sim/experiment.py` | 调度 workload 搜索、`execute_case()` 回放和报告汇总 |
 | `sim/metrics.py`、`sim/results.py` | 指标计算与结果写入 |
 | `sim/engine.py` | 离散事件推进、内存账本和执行动作 |
 
-新增场景时在 `plan.py` 返回具名 `Scenario`，用 `primary` 标记是否参与验收。新增策略时集中维护 `PolicySpec` 和相应控制逻辑；比较关系由 `ComparisonSpec` 显式指定，只汇总输入中具备所需策略的 workload。
+运行计划直接展开并发度与 seed，不再维护多场景抽象或场景专用配置。新增策略时集中维护 `PolicySpec` 和相应控制逻辑；比较关系由 `ComparisonSpec` 显式指定，只汇总输入中具备所需策略的 workload。
 
 引擎不再隐式发起 Oracle 搜索。Python 调用方可以显式使用 `search_variant(..., budget=...)` 搜索并回放，或者用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False)`；原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
 
-`config.json` 的 `schema_version` 为 2，分别保存 `oracle` 和 `execution`，取代原来的 `offline_oracle` 字段。`plan.json` 的 `schema_version` 为 1；CSV 和事件日志的字段与计量口径保持兼容。
+`config.json` 的 `schema_version` 为 3，分别保存 `oracle` 和 `execution`，取代原来的 `offline_oracle` 字段。`plan.json` 的 `schema_version` 为 2，用单个 `scenario="burst"` 记录场景；CSV 和事件日志的字段与计量口径保持兼容。自定义配置中的其他场景专用字段需要删除，`Experiment` 只保留 `sources`、`profile`、`concurrency`、`inference_splits` 和 `seeds`。

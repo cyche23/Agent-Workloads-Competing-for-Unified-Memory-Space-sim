@@ -31,11 +31,6 @@ CONFIG = RunConfig(
         concurrency=(4, 6, 8),
         inference_splits=(50, 60, 70, 80, 90, 95),
         seeds=(0, 1, 2),
-        stagger_max_s=10,
-        sensitivity_concurrency=(4, 6, 8),
-        sensitivity_dram_gib=(24,),
-        sensitivity_prefix_fraction=0.5,
-        sensitivity_restore_factors=(0.5, 2.0),
     ),
     oracle=OracleConfig(rollouts=512, bound="analytic", solve_s=20),
     execution=ExecutionConfig(workers=None),  # 自动选择最多 8 个进程，并限制到 workload 数量
