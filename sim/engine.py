@@ -8,37 +8,12 @@ from math import ceil
 from typing import Callable, Literal
 
 from .config import Profile, TICKS_PER_SECOND, ticks
+from .policies import Policy, Side
 from .trace import Round, Trace
 
-Side = Literal["kv", "tool"]
 Queue = Literal["kv", "tool", "global"]
 SIDES: tuple[Side, Side] = ("kv", "tool")
-OFFLINE_POLICIES = ("oracle_offline_no_prefetch", "oracle_offline")
 BUSY_SLOTS = ("evicting", "prefetching")
-
-
-@dataclass(frozen=True)
-class Policy:
-    name: Literal["fixed", "shared", "relaxed", "oracle_offline_no_prefetch", "oracle_offline"]
-    inference_percent: int | None = None
-
-    @property
-    def global_queue(self) -> bool:
-        return self.name != "fixed"
-
-    @property
-    def queues_programs(self) -> bool:
-        return self.name in OFFLINE_POLICIES
-
-    def caps(self, dynamic_bytes: int) -> dict[Side, int] | None:
-        if self.name == "fixed":
-            if self.inference_percent is None or not 0 < self.inference_percent < 100:
-                raise ValueError("fixed policy requires an inference percentage in (0, 100)")
-            kv = dynamic_bytes * self.inference_percent // 100
-            return {"kv": kv, "tool": dynamic_bytes - kv}
-        if self.name not in ("shared", "relaxed", *OFFLINE_POLICIES) or self.inference_percent is not None:
-            raise ValueError("invalid policy or inference percentage")
-        return None
 
 
 @dataclass(frozen=True)
@@ -166,6 +141,19 @@ class Simulator:
     def after(self, duration: int, callback: Callable, *args) -> None:
         self.schedule(self.now + duration, callback, *args)
 
+    @property
+    def has_pending_work(self) -> bool:
+        """Whether delayed admission can allow another event or GPU phase to advance."""
+        return bool(self.events or self.prefill or self.decode or self.reprefill)
+
+    @property
+    def has_events_now(self) -> bool:
+        return bool(self.events and self.events[0][0] == self.now)
+
+    @property
+    def gpu_idle(self) -> bool:
+        return not (self.gpu_batch or self.reprefill or self.prefill or self.decode)
+
     def charged(self, side: Side) -> int:
         return self.resident[side] + self.reserved[side] + self.held[side]
 
@@ -178,7 +166,7 @@ class Simulator:
             assert min(values) >= 0
         kv, tool = self.charged("kv"), self.charged("tool")
         actual = self.resident["kv"] + self.resident["tool"]
-        if self.policy.name != "relaxed":
+        if self.policy.spec.enforce_capacity:
             assert kv + tool <= self.capacity
         if self.caps is not None:
             assert kv <= self.caps["kv"] and tool <= self.caps["tool"]
@@ -346,7 +334,7 @@ class Simulator:
             if slot.state != "idle" or not slot.resident or (side == "kv" and not self.prefix_tokens(job)):
                 continue
             target = self.target(request)
-            if self.policy.name == "relaxed" or target - slot.resident <= free:
+            if not self.policy.spec.enforce_capacity or target - slot.resident <= free:
                 # Existing reclaim holds are charged against free space.
                 return request
         return None
@@ -379,7 +367,7 @@ class Simulator:
             self.start_request(request, target, oracle_bypass=reclaim.oracle_bypass)
             return True
         target = self.target(request)
-        if self.policy.name == "relaxed":
+        if not self.policy.spec.enforce_capacity:
             self.start_request(request, target)
             return True
 
@@ -803,11 +791,9 @@ class Simulator:
 
     def run(self, *, admission: Callable[[], None] | None = None) -> RunResult:
         if admission is None and self.policy.queues_programs:
-            from .offline_oracle import replay_selected, search_variant
-
-            arrivals = tuple(job.arrival for job in self.jobs)
-            candidate, _ = search_variant(self.profile, arrivals, self.policy, replay=False)
-            return replay_selected(self, candidate)
+            raise ValueError(
+                "oracle policies require an explicit admission controller; use search_variant or replay_candidate"
+            )
         self.replay(admission=admission)
         while self.program_queue:
             assert self.active_programs

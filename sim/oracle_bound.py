@@ -5,14 +5,13 @@ from fractions import Fraction
 from heapq import heappop, heappush
 from math import ceil, floor, isfinite
 
-from .config import Profile, TICKS_PER_SECOND
+from .config import DEFAULT_SOLVE_S, Profile, TICKS_PER_SECOND
 from .engine import Arrival
 
 # Projecting real replay intervals to this grid rounds endpoints down. A
 # positive-length grid cell in a projected interval overlaps the original
 # interval immediately before the right edge of that cell.
 BOUND_TICK_NS = TICKS_PER_SECOND // 10
-DEFAULT_SOLVE_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -97,7 +96,7 @@ def require_cp_sat():
     try:
         from ortools.sat.python import cp_model
     except ImportError as error:
-        raise ValueError("CP-SAT requires requirements-oracle.txt or --oracle-bound analytic") from error
+        raise ValueError('CP-SAT requires requirements-oracle.txt; alternatively set oracle.bound="analytic"') from error
     return cp_model
 
 

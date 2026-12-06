@@ -4,13 +4,13 @@ from collections import deque
 from dataclasses import dataclass
 from math import ceil
 
-from .config import Profile, TICKS_PER_SECOND, ticks
+from .config import DEFAULT_ROLLOUTS, Profile, TICKS_PER_SECOND, ticks
 from .engine import (
-    BUSY_SLOTS, OFFLINE_POLICIES, SIDES,
-    Arrival, Job, Policy, Request, RunResult, Side, Simulator,
+    BUSY_SLOTS, SIDES, Arrival, Job, Request, RunResult, Simulator,
 )
+from .policies import OFFLINE_POLICIES, Policy, Side
+from .report import total_flow_ns
 
-DEFAULT_ROLLOUTS = 512
 BEAM_WIDTH = 6
 EDITS_PER_LAYER = 4
 
@@ -50,12 +50,6 @@ def completion_signature(result: RunResult) -> tuple[tuple[int, int, str], ...]:
     return tuple((job.id, job.terminal_at, job.outcome) for job in result.jobs)
 
 
-def total_flow_ns(result: RunResult) -> int | None:
-    if all(job.outcome == "completed" for job in result.jobs):
-        return sum(job.terminal_at - job.arrival.at_ns for job in result.jobs)
-    return None
-
-
 @dataclass(frozen=True)
 class Forecast:
     inference: tuple[int, ...]
@@ -93,7 +87,7 @@ class Controller:
         self.schedule = schedule
         self.future = future
         self.collect = collect
-        self.prefetch = sim.policy.name == "oracle_offline"
+        self.prefetch = sim.policy.spec.prefetch
         self.jobs = {job.id: job for job in sim.jobs}
         self.applied = 0
         self.program_delay_at = self.request_delay_at = -1
@@ -102,8 +96,7 @@ class Controller:
         self.prefetch_attempts: set[tuple[int, str, int]] = set()
 
     def progress_possible(self) -> bool:
-        sim = self.sim
-        return bool(sim.events or sim.prefill or sim.decode or sim.reprefill)
+        return self.sim.has_pending_work
 
     def inspect(self, layer: str) -> bool:
         sim = self.sim
@@ -199,7 +192,7 @@ class Controller:
             if not sim.program_queue or len(sim.active_programs) == active or self.program_delay_at == sim.now:
                 break
         while self.speculate():
-            if sim.events and sim.events[0][0] == sim.now:
+            if sim.has_events_now:
                 break
 
     def start_request(self, request: Request, head: Request, hit: Request | None) -> None:
@@ -324,7 +317,7 @@ class Controller:
         if not sim.active_programs or not self.inspect("memory"):
             return False
         free = sim.free_bytes()
-        idle_gpu = not (sim.gpu_batch or sim.reprefill or sim.prefill or sim.decode)
+        idle_gpu = sim.gpu_idle
         queue = sim.waiting["global"]
         waiting = {(request.job.id, request.side) for request in queue}
         options = []

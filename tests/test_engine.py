@@ -3,6 +3,7 @@ from dataclasses import replace
 
 from sim.config import GIB, MIB, Profile, ticks
 from sim.engine import Arrival, Policy, Simulator
+from sim.offline_oracle import search_variant
 from sim.trace import Round, ToolCall, Trace
 
 
@@ -35,7 +36,10 @@ def window(prompt, output, duration, prefix=0):
 class SimulatorTests(unittest.TestCase):
     def run_case(self, config, policy, *arrivals):
         self.log = []
-        result = Simulator(config, policy, arrivals, self.log.append).run()
+        if policy.queues_programs:
+            result = search_variant(config, arrivals, policy, log=self.log.append).result
+        else:
+            result = Simulator(config, policy, arrivals, self.log.append).run()
         caps = policy.caps(config.capacity)
         previous_time = 0
         for row in self.log:

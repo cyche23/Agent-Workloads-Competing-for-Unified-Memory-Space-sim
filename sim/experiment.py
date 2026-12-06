@@ -1,328 +1,153 @@
-"""Run paired sweeps and save the replay inputs and results."""
+"""Orchestrate planned workloads, explicit oracle searches and result persistence."""
 
-import csv
-import gzip
 import hashlib
-import io
-import json
-import random
 import sys
-from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
-from .config import Experiment, GIB, Profile, seconds, ticks
-from .engine import OFFLINE_POLICIES, Arrival, Policy, RunResult, Simulator
-from .offline_experiment import OfflineOptions, acceptance, comparison_rows, prepare, write_offline_report
-from .offline_oracle import replay_candidate, total_flow_ns
+from .config import Experiment, GIB, RunConfig, resolve_config
+from .engine import Simulator
+from .metrics import measure_run
+from .offline_experiment import Prepared, acceptance, comparison_rows, prepare, write_offline_report
+from .offline_oracle import replay_candidate
 from .oracle_bound import require_cp_sat
-from .report import BASELINE_POLICIES, quantile
-from .trace import Trace, load_traces
-
-PHASES = (
-    "kv_memory_wait", "tool_memory_wait", "gpu_wait", "prefill", "decode",
-    "reprefill", "tool_restore", "tool_execute", "program_wait",
-)
-JOB_COUNTS = (
-    "rounds_executed", "tool_calls_executed", "prefill_tokens", "decode_tokens",
-    "reused_prompt_tokens", "reprefill_tokens", "kv_evictions", "tool_evictions", "tool_restores",
-    "kv_partition_blocked_requests", "tool_partition_blocked_requests", "resident_bypass_admits",
-    "oracle_bypass_admits",
-)
-FIFO_TIMERS = ("fifo_tail_wait_ns", "fifo_head_wait_ns")
-RUN_TIMERS = (
-    "prefill_gpu_ns", "decode_gpu_ns", "reprefill_gpu_ns", "kv_eviction_ns",
-    "tool_eviction_ns", "checkpoint_read_ns", "checkpoint_write_ns",
-    "checkpoint_disk_queue_ns",
-    "kv_prefetch_gpu_ns", "kv_prefetch_elapsed_ns", "tool_prefetch_elapsed_ns",
-)
-RUN_COUNTS = (
-    "prefill_batches", "decode_batches", "max_prefill_batch", "max_decode_batch",
-    "max_partition_shortfall_bytes", "tool_request_kv_evictions", "kv_request_tool_evictions",
-    "max_active_programs", "kv_prefetches", "tool_prefetches", "kv_prefetch_hits", "tool_prefetch_hits",
-    "kv_prefetch_tokens", "kv_prefetch_unused", "kv_prefetch_unused_tokens", "tool_prefetch_unused",
-)
-POLICY_ADMISSION = {
-    "fixed": "per_side_fifo",
-    "shared": "global_fifo_with_resident_hits",
-    "relaxed": "global_fifo_with_resident_hits",
-    "oracle_offline_no_prefetch": "whole_trace_program_and_round_search",
-    "oracle_offline": "whole_trace_program_and_round_search",
-}
-POLICY_EVICTION = {
-    "fixed": "per_side_lru",
-    "shared": "global_lru",
-    "relaxed": "none",
-    "oracle_offline_no_prefetch": "whole_trace_whole_kv_or_tool",
-    "oracle_offline": "whole_trace_whole_kv_or_tool_with_prefetch",
-}
+from .plan import RunPlan, WorkloadCase, build_plan
+from .policies import BASELINE_POLICIES, POLICY_SPECS
+from .results import ResultWriter
+from .trace import load_traces
 
 
-def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+@dataclass
+class CaseResult:
+    runs: list[dict]
+    jobs: list[dict]
+    selections: list[dict]
 
 
-def write_csv(path: Path, rows: list[dict]) -> None:
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def arrivals_for(
-    traces: tuple[Trace, ...], concurrency: int, seed: int, stagger_max_s: float
-) -> tuple[Arrival, ...]:
-    rng = random.Random(seed)
-    start_times = [ticks(rng.uniform(0, stagger_max_s)) for _ in range(concurrency)]
-    first = min(start_times)
-    return tuple(
-        Arrival(index + 1, traces[(index + seed) % len(traces)], start - first)
-        for index, start in enumerate(start_times)
-    )
-
-
-def scenarios(config: Experiment, quick: bool) -> list[tuple[str, Profile, tuple[int, ...], float]]:
-    main = ("burst", config.profile, config.concurrency, 0.0)
-    if quick:
-        return [main]
-    result = [main, ("staggered", config.profile, config.concurrency, config.stagger_max_s)]
-    subset = config.sensitivity_concurrency
-    if not subset:
-        return result
-    for capacity in config.sensitivity_dram_gib:
-        result.append((f"dram_{capacity:g}gib", replace(config.profile, dram_gib=capacity), subset, 0.0))
-    result.append((
-        "prefix_sensitivity", replace(config.profile, prefix_fraction=config.sensitivity_prefix_fraction),
-        subset, 0.0,
-    ))
-    for factor in config.sensitivity_restore_factors:
-        adjusted = replace(
-            config.profile, tool_read_s=config.profile.tool_read_s * factor,
-            tool_restore_s=config.profile.tool_restore_s * factor,
-        )
-        result.append((f"restore_{factor:g}x", adjusted, subset, 0.0))
-    return result
-
-
-def planned_work(trace: Trace) -> dict:
-    return {
-        "planned_rounds": len(trace.rounds),
-        "planned_prompt_tokens": sum(round_.prompt for round_ in trace.rounds),
-        "planned_decode_tokens": sum(round_.output for round_ in trace.rounds),
-        "planned_tool_calls": sum(len(round_.tools) for round_ in trace.rounds),
-        "planned_tool_ns": sum(round_.tool_ns for round_ in trace.rounds),
-    }
-
-
-def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
-    jobs = []
-    for job in result.jobs:
-        trace = job.arrival.trace
-        planned = planned_work(trace)
-        if job.outcome == "completed":
-            assert job.counts["rounds_executed"] == planned["planned_rounds"]
-            assert job.counts["tool_calls_executed"] == planned["planned_tool_calls"]
-            assert job.counts["decode_tokens"] == planned["planned_decode_tokens"]
-            assert sum(job.counts[field] for field in (
-                "prefill_tokens", "reused_prompt_tokens", "reprefill_tokens",
-            )) == planned["planned_prompt_tokens"]
-            assert job.times["tool_execute"] == planned["planned_tool_ns"]
-        assert job.terminal_at is not None
-        assert job.counts["gpu_wait_during_reprefill_ns"] <= job.times["gpu_wait"]
-        if context["policy"] != "fixed":
-            assert sum(job.counts[field] for field in FIFO_TIMERS) == (
-                job.times["kv_memory_wait"] + job.times["tool_memory_wait"]
-            )
-        jobs.append({
-            **context,
-            "job_id": job.id,
-            "instance": trace.instance,
-            "historical_status": trace.historical_status,
-            "arrival_ns": job.arrival.at_ns,
-            "program_admitted_ns": job.program_admitted_at,
-            "terminal_ns": job.terminal_at,
-            "outcome": job.outcome,
-            "e2e_s": seconds(job.terminal_at - job.arrival.at_ns),
-            **planned,
-            **{field: job.counts[field] for field in JOB_COUNTS},
-            **{f"{field}_s": seconds(job.times[field]) for field in PHASES},
-            **{field.removesuffix("_ns") + "_s": seconds(job.counts[field]) for field in FIFO_TIMERS},
-            "gpu_wait_during_reprefill_s": seconds(job.counts["gpu_wait_during_reprefill_ns"]),
+def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: ResultWriter) -> CaseResult:
+    profile, arrivals = case.scenario.profile, case.arrivals
+    runs, jobs, selections = [], [], []
+    for policy in plan.policies:
+        suffix = f"fixed{policy.inference_percent}" if policy.name == "fixed" else policy.name
+        case_id = f"{case.workload_id}/{suffix}"
+        emit = writer.logger(case_id)
+        context = {
+            "case_id": case_id, "workload_id": case.workload_id, "scenario": case.scenario.name,
+            "concurrency": case.concurrency, "seed": case.seed, "policy": policy.name,
+            "inference_percent": policy.inference_percent,
+            "dynamic_budget_bytes": profile.capacity,
+        }
+        emit({
+            "at_ns": 0, "event": "case_start", **context,
+            "total_dram_bytes": round(profile.dram_gib * GIB),
+            "static_bytes": round(profile.static_gib * GIB),
+            "dynamic_limit_bytes": profile.capacity if policy.spec.enforce_capacity else None,
+            "side_limit_bytes": policy.caps(profile.capacity),
+            "admission_policy": policy.spec.admission,
+            "eviction_policy": policy.spec.eviction,
         })
-    makespan = seconds(max(row["terminal_ns"] for row in jobs) - min(row["arrival_ns"] for row in jobs))
-    outcomes = Counter(row["outcome"] for row in jobs)
-    completed = [row["e2e_s"] for row in jobs if row["outcome"] == "completed"]
-    counts = dict(sorted((key, value) for key, value in outcomes.items() if key != "completed"))
-    run = {
-        **context,
-        "submitted": len(jobs),
-        "completed": len(completed),
-        "completion_rate": len(completed) / len(jobs),
-        "makespan_s": makespan,
-        "drained_at_s": seconds(result.drained_at_ns),
-        "goodput_per_min": 60 * len(completed) / makespan if makespan else None,
-        "e2e_p50_s": quantile(completed, 0.5),
-        "e2e_p95_s": quantile(completed, 0.95),
-        "failure_reasons": json.dumps(counts, sort_keys=True),
-        **{field: sum(row[field] for row in jobs) for field in planned_work(result.jobs[0].arrival.trace)},
-        **{field: sum(row[field] for row in jobs) for field in JOB_COUNTS},
-        **{f"{field}_s": sum(row[f"{field}_s"] for row in jobs) for field in PHASES},
-        **{field: sum(row[field] for row in jobs)
-           for field in ("fifo_head_wait_s", "fifo_tail_wait_s")},
-        "gpu_wait_during_reprefill_s": sum(row["gpu_wait_during_reprefill_s"] for row in jobs),
-        **{field.removesuffix("_ns") + "_s": seconds(result.counters.get(field, 0)) for field in RUN_TIMERS},
-        **{field: result.counters.get(field, 0) for field in RUN_COUNTS},
-        **result.peaks,
-        "total_e2e_ns": total_flow_ns(result),
-    }
-    budget_time = context["dynamic_budget_bytes"] * result.drained_at_ns
-    for metric in ("resident", "active", "productive"):
-        byte_ns = result.counters.get(f"{metric}_byte_ns", 0)
-        run[f"{metric}_byte_ns"] = byte_ns
-        run[f"mean_{metric}_utilization"] = byte_ns / budget_time if budget_time else None
-    return run, jobs
+        evaluations = 0
+        if policy.queues_programs:
+            if policy.spec.prefetch:
+                candidate, evaluations = prepared.oracle, prepared.oracle_rollouts
+            else:
+                candidate, evaluations = prepared.no_prefetch, prepared.no_prefetch_rollouts
+            simulation = replay_candidate(profile, arrivals, policy, candidate, log=emit)
+            selections.append({
+                "case_id": case_id, "rollouts": evaluations, "total_e2e_ns": candidate.flow,
+                **asdict(candidate.schedule),
+            })
+        else:
+            simulation = Simulator(profile, policy, arrivals, emit, measure_memory=True).run()
+        run, participants = measure_run(context, simulation)
+        bound = prepared.bound if policy.spec.enforce_capacity else None
+        run.update(
+            oracle_rollouts=evaluations,
+            latency_lower_bound_ns=bound.lower_ns if bound else None,
+            analytic_lower_bound_ns=bound.analytic_ns if bound else None,
+            memory_lower_bound_ns=bound.memory_ns if bound else None,
+            bound_status=bound.status if bound else None,
+        )
+        runs.append(run)
+        jobs.extend(participants)
+    return CaseResult(runs, jobs, selections)
 
 
-def execute(
-    config: Experiment, traces: tuple[Trace, ...], out: Path, quick: bool,
-    offline: OfflineOptions = OfflineOptions(),
-) -> tuple[list[dict], list[dict], list[dict], dict[str, dict]]:
-    policies = [Policy("fixed", share) for share in config.inference_splits]
-    policies.extend(Policy(name) for name in ("shared", *OFFLINE_POLICIES, "relaxed"))
-    seeds = config.seeds[:1] if quick else config.seeds
-    runs, jobs, workloads, profiles = [], [], [], {}
-    selections = []
-    cases = []
-    for scenario, profile, levels, stagger in scenarios(config, quick):
-        profiles[scenario] = {**asdict(profile), "stagger_max_s": stagger}
-        for concurrency in levels:
-            for seed in seeds:
-                workload_id = f"{scenario}/n{concurrency}/seed{seed}"
-                arrivals = arrivals_for(traces, concurrency, seed, stagger)
-                cases.append((workload_id, scenario, concurrency, seed, profile, arrivals))
-                workloads.append({
-                    "workload_id": workload_id,
-                    "arrivals": [
-                        {"job_id": arrival.job_id, "instance": arrival.trace.instance, "arrival_ns": arrival.at_ns}
-                        for arrival in arrivals
-                    ],
-                })
-
+def execute(plan: RunPlan, writer: ResultWriter) -> tuple[list[dict], list[dict]]:
+    runs, jobs, selections = [], [], []
+    workers = plan.config.execution.workers
     with ExitStack() as stack:
         executor = None
-        if offline.workers > 1:
-            executor = stack.enter_context(ProcessPoolExecutor(
-                max_workers=min(offline.workers, len(cases)), mp_context=get_context("spawn"),
-            ))
-        futures = [executor.submit(prepare, case[-2], case[-1], offline) for case in cases] if executor else []
-        file = stack.enter_context((out / "events.jsonl.gz").open("wb"))
-        compressed = stack.enter_context(gzip.GzipFile(fileobj=file, filename="", mode="wb", compresslevel=3, mtime=0))
-        events = stack.enter_context(io.TextIOWrapper(compressed, encoding="utf-8"))
-
-        def emit(row: dict) -> None:
-            row["case_id"] = case_id
-            events.write(json.dumps(row, separators=(",", ":")) + "\n")
-
-        for index, (workload_id, scenario, concurrency, seed, profile, arrivals) in enumerate(cases):
-            print(f"{workload_id} · {profile.dram_gib:g} GiB · {index + 1}/{len(cases)}", file=sys.stderr, flush=True)
-            prepared = futures[index].result() if executor else prepare(profile, arrivals, offline)
-            for policy in policies:
-                suffix = f"fixed{policy.inference_percent}" if policy.name == "fixed" else policy.name
-                case_id = f"{workload_id}/{suffix}"
-                context = {
-                    "case_id": case_id, "workload_id": workload_id, "scenario": scenario,
-                    "concurrency": concurrency, "seed": seed, "policy": policy.name,
-                    "inference_percent": policy.inference_percent,
-                    "dynamic_budget_bytes": profile.capacity,
-                }
-                emit({
-                    "at_ns": 0, "event": "case_start", **context,
-                    "total_dram_bytes": round(profile.dram_gib * GIB),
-                    "static_bytes": round(profile.static_gib * GIB),
-                    "dynamic_limit_bytes": None if policy.name == "relaxed" else profile.capacity,
-                    "side_limit_bytes": policy.caps(profile.capacity),
-                    "admission_policy": POLICY_ADMISSION[policy.name],
-                    "eviction_policy": POLICY_EVICTION[policy.name],
+        if workers > 1:
+            executor = stack.enter_context(ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")))
+        stack.enter_context(writer.event_stream())
+        futures = [executor.submit(prepare, case.scenario.profile, case.arrivals, plan.config.oracle)
+                   for case in plan.cases] if executor else []
+        try:
+            for index, case in enumerate(plan.cases):
+                print(f"{case.workload_id} · {case.scenario.profile.dram_gib:g} GiB · "
+                      f"{index + 1}/{len(plan.cases)}", file=sys.stderr, flush=True)
+                prepared = (futures[index].result() if executor else
+                            prepare(case.scenario.profile, case.arrivals, plan.config.oracle))
+                result = execute_case(case, plan, prepared, writer)
+                runs.extend(result.runs)
+                jobs.extend(result.jobs)
+                selections.extend(result.selections)
+                writer.json("status.json", {
+                    "status": "running", "cases": len(runs), "agent_replays": len(jobs),
+                    "last_workload_id": case.workload_id,
                 })
-                evaluations = 0
-                if policy.name in OFFLINE_POLICIES:
-                    if policy.name == "oracle_offline_no_prefetch":
-                        candidate, evaluations = prepared.no_prefetch, prepared.no_prefetch_rollouts
-                    else:
-                        candidate, evaluations = prepared.oracle, prepared.oracle_rollouts
-                    simulation = replay_candidate(profile, arrivals, policy, candidate, log=emit)
-                    selections.append({
-                        "case_id": case_id, "rollouts": evaluations, "total_e2e_ns": candidate.flow,
-                        **asdict(candidate.schedule),
-                    })
-                else:
-                    simulation = Simulator(profile, policy, arrivals, emit, measure_memory=True).run()
-                run, participants = measure_run(context, simulation)
-                bound = prepared.bound if policy.name != "relaxed" else None
-                run.update(
-                    oracle_rollouts=evaluations,
-                    latency_lower_bound_ns=bound.lower_ns if bound else None,
-                    analytic_lower_bound_ns=bound.analytic_ns if bound else None,
-                    memory_lower_bound_ns=bound.memory_ns if bound else None,
-                    bound_status=bound.status if bound else None,
-                )
-                runs.append(run)
-                jobs.extend(participants)
-            write_json(out / "status.json", {
-                "status": "running", "cases": len(runs), "agent_replays": len(jobs),
-                "last_workload_id": workload_id,
-            })
-    write_json(out / "oracle_schedules.json", selections)
-    return runs, jobs, workloads, profiles
+        finally:
+            for future in futures:
+                future.cancel()
+    writer.json("oracle_schedules.json", selections)
+    return runs, jobs
 
 
 def run_experiment(
-    config: Experiment, config_file: Path, out: Path, quick: bool = False,
-    *, offline: OfflineOptions = OfflineOptions(),
+    config: RunConfig | Experiment, config_file: Path, out: Path, quick: bool = False,
 ) -> None:
-    config.validate()
-    offline.validate()
-    if offline.bound == "cp-sat":
+    config = resolve_config(config)
+    if config.oracle.bound == "cp-sat":
         require_cp_sat()
-    for _, profile, _, _ in scenarios(config, quick):
-        profile.validate()
-    traces, trace_provenance = load_traces(config.sources)
+    traces, trace_provenance = load_traces(config.experiment.sources)
+    plan = build_plan(config, traces, quick)
     out.mkdir(parents=True, exist_ok=False)
-    write_json(out / "status.json", {"status": "running"})
+    writer = ResultWriter(out)
     try:
-        write_json(out / "sources.json", {
+        writer.json("status.json", {"status": "running"})
+        writer.json("sources.json", {
             **trace_provenance,
             "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
         })
-        run_config = {
-            "experiment": asdict(config), "quick": quick,
-            "offline_oracle": asdict(offline),
-            "policies": {name: {"admission": admission, "eviction": POLICY_EVICTION[name]}
-                         for name, admission in POLICY_ADMISSION.items()},
-        }
-        write_json(out / "config.json", run_config)
-        write_json(out / "traces.json", [asdict(trace) for trace in traces])
-        runs, jobs, workloads, profiles = execute(config, traces, out, quick, offline)
-        write_json(out / "workloads.json", workloads)
-        write_json(out / "config.json", {**run_config, "profiles_by_scenario": profiles})
-        write_csv(out / "runs.csv", runs)
-        write_csv(out / "agents.csv", jobs)
+        writer.json("config.json", {
+            "schema_version": 2, **asdict(plan.config), "quick": quick,
+            "policies": {name: asdict(spec) for name, spec in POLICY_SPECS.items()},
+            "profiles_by_scenario": plan.profiles(),
+        })
+        writer.json("traces.json", [asdict(trace) for trace in traces])
+        writer.json("workloads.json", plan.workloads())
+        writer.json("plan.json", plan.manifest())
+        runs, jobs = execute(plan, writer)
+        writer.csv("runs.csv", runs)
+        writer.csv("agents.csv", jobs)
         comparisons = comparison_rows(runs)
-        write_csv(out / "comparisons.csv", comparisons)
+        writer.csv("comparisons.csv", comparisons)
         summaries = {
-            name: acceptance([row for row in comparisons if row["baseline_policy"] == name], quick)
+            name: acceptance([row for row in comparisons if row["baseline_policy"] == name],
+                             evaluate=plan.evaluate_acceptance, primary_scenarios=plan.primary_scenarios)
             for name in BASELINE_POLICIES
         }
-        write_offline_report(out / "report.md", comparisons, summaries, offline)
+        write_offline_report(out / "report.md", comparisons, summaries, plan.config.oracle)
         verdicts = {value["acceptance"] for value in summaries.values()}
-        write_json(out / "status.json", {
+        writer.json("status.json", {
             "status": "completed", "cases": len(runs), "agent_replays": len(jobs),
             "acceptance": "failed" if "failed" in verdicts else next(iter(verdicts)),
             "by_baseline": summaries,
         })
     except BaseException as error:
-        write_json(out / "status.json", {"status": "failed", "error": f"{type(error).__name__}: {error}"})
+        writer.json("status.json", {"status": "failed", "error": f"{type(error).__name__}: {error}"})
         raise

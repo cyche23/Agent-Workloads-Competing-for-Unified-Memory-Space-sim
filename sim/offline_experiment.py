@@ -2,28 +2,14 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from math import isfinite
 from pathlib import Path
 
-from .config import Profile, seconds
-from .engine import Arrival, Policy
-from .offline_oracle import DEFAULT_ROLLOUTS, Candidate, search_variant
-from .oracle_bound import DEFAULT_SOLVE_S, Bound, lower_bound
+from .config import OracleConfig, Profile, seconds
+from .engine import Arrival
+from .offline_oracle import Candidate, search_variant
+from .oracle_bound import Bound, lower_bound
+from .policies import COMPARISONS, ComparisonSpec, Policy
 from .report import best_fixed_split
-
-
-@dataclass(frozen=True)
-class OfflineOptions:
-    rollouts: int = DEFAULT_ROLLOUTS
-    bound: str = "analytic"
-    solve_s: float = DEFAULT_SOLVE_S
-    workers: int = 1
-
-    def validate(self) -> None:
-        if any(type(value) is not int or value < 1 for value in (self.rollouts, self.workers)):
-            raise ValueError("oracle rollout and worker counts must be positive integers")
-        if self.bound not in ("analytic", "cp-sat") or not isfinite(self.solve_s) or self.solve_s <= 0:
-            raise ValueError("oracle bound requires a supported method and a finite positive solve time")
 
 
 @dataclass(frozen=True)
@@ -35,7 +21,7 @@ class Prepared:
     bound: Bound
 
 
-def prepare(profile: Profile, arrivals: tuple[Arrival, ...], options: OfflineOptions) -> Prepared:
+def prepare(profile: Profile, arrivals: tuple[Arrival, ...], options: OracleConfig) -> Prepared:
     no_prefetch, no_prefetch_rollouts = search_variant(
         profile, arrivals, Policy("oracle_offline_no_prefetch"), budget=options.rollouts, replay=False,
     )
@@ -49,7 +35,7 @@ def prepare(profile: Profile, arrivals: tuple[Arrival, ...], options: OfflineOpt
     return Prepared(no_prefetch, no_prefetch_rollouts, oracle, oracle_rollouts, bound)
 
 
-def comparison_rows(runs: list[dict]) -> list[dict]:
+def comparison_rows(runs: list[dict], comparisons: tuple[ComparisonSpec, ...] = COMPARISONS) -> list[dict]:
     grouped = {}
     fixed = defaultdict(lambda: defaultdict(list))
     for run in runs:
@@ -60,11 +46,15 @@ def comparison_rows(runs: list[dict]) -> list[dict]:
     best = {key: best_fixed_split(splits) for key, splits in fixed.items()}
     rows = []
     for cases in grouped.values():
-        oracle = cases["oracle_offline", None]
-        ablation = cases["oracle_offline_no_prefetch", None]
-        split = best[oracle["scenario"], oracle["concurrency"]]
-        for key in (("fixed", split), ("shared", None)):
-            rows.append(compare(cases[key], ablation, oracle))
+        for spec in comparisons:
+            oracle = cases.get((spec.oracle, None))
+            ablation = cases.get((spec.ablation, None))
+            if oracle is None or ablation is None:
+                continue
+            split = best.get((oracle["scenario"], oracle["concurrency"])) if spec.baseline == "fixed" else None
+            baseline = cases.get((spec.baseline, split))
+            if baseline is not None:
+                rows.append(compare(baseline, ablation, oracle))
     return rows
 
 
@@ -116,8 +106,8 @@ def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
     }
 
 
-def acceptance(rows: list[dict], quick: bool) -> dict:
-    primary = [row for row in rows if row["scenario"] in ("burst", "staggered")]
+def acceptance(rows: list[dict], *, evaluate: bool, primary_scenarios: tuple[str, ...]) -> dict:
+    primary = [row for row in rows if row["scenario"] in primary_scenarios]
     summary = {
         "acceptance": "not_evaluated",
         "primary_workloads": len(primary),
@@ -127,7 +117,7 @@ def acceptance(rows: list[dict], quick: bool) -> dict:
            for field, outcome in (("wins", "win"), ("ties", "tie"), ("losses", "loss"),
                                   ("incomplete_workloads", "incomplete"))},
     }
-    if quick or not primary:
+    if not evaluate or not primary:
         return summary
     summary["acceptance"] = "failed"
     if any(row["outcome"] == "incomplete" for row in primary):
@@ -150,7 +140,7 @@ def display_ns(value: int | None) -> str:
     return f"{seconds(value):,.3f}" if value is not None else "—"
 
 
-def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict], options: OfflineOptions) -> None:
+def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict], options: OracleConfig) -> None:
     lines = [
         "# 全轨迹 Oracle",
         "",
@@ -158,7 +148,7 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
         "固定分区和共享池使用与 oracle 相同的 DRAM、GPU、磁盘和到达序列。"
         "固定分区按场景和并发度汇总各 seed，依次按完成数、goodput 择优，同分取较小的推理份额。",
         "每个任务从原始到达计时。仅在对比双方都完成全部任务时计算累计时延节省。"
-        "主矩阵统计覆盖 burst 和 staggered 的所有并发度与 seed。",
+        "主矩阵统计覆盖运行计划中标记为主实验的场景、并发度与 seed。",
         f"每个 oracle 变体的回放预算为 {options.rollouts}，下界方法为 `{options.bound}`。",
         "",
     ]

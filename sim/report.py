@@ -2,7 +2,13 @@
 
 from math import floor
 
-BASELINE_POLICIES = ("fixed", "shared")
+from .engine import RunResult
+
+
+def total_flow_ns(result: RunResult) -> int | None:
+    if all(job.outcome == "completed" for job in result.jobs):
+        return sum(job.terminal_at - job.arrival.at_ns for job in result.jobs)
+    return None
 
 
 def quantile(values: list[float], percentile: float) -> float | None:

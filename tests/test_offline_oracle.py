@@ -5,12 +5,14 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sim.config import Experiment, GIB, Profile, Sources, ticks
+from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.experiment import execute
-from sim.offline_experiment import OfflineOptions, acceptance, comparison_rows, prepare
-from sim.offline_oracle import completion_signature, search_variant, total_flow_ns
+from sim.offline_experiment import acceptance, comparison_rows, prepare
+from sim.offline_oracle import completion_signature, replay_selected, search_variant, total_flow_ns
 from sim.oracle_bound import lower_bound
+from sim.plan import build_plan
+from sim.results import ResultWriter
 from sim.trace import Round, Trace
 
 
@@ -45,7 +47,8 @@ class OfflineOracleTests(unittest.TestCase):
         )
         with TemporaryDirectory() as directory:
             out = Path(directory)
-            runs, _, _, _ = execute(config, traces, out, False)
+            plan = build_plan(RunConfig(config, execution=ExecutionConfig(workers=1)), traces)
+            runs, _ = execute(plan, ResultWriter(out))
             schedules = json.loads((out / "oracle_schedules.json").read_text(encoding="utf-8"))
         self.assertEqual({row["policy"] for row in runs}, {
             "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline", "relaxed",
@@ -65,7 +68,9 @@ class OfflineOracleTests(unittest.TestCase):
         self.assertIsNone(tight["fixed"]["realized_savings_ns"])
         self.assertEqual(tight["shared"]["baseline_completed"], 2)
         shared = [row for row in rows if row["baseline_policy"] == "shared"]
-        self.assertEqual(acceptance(shared, False)["primary_workloads"], 2)
+        self.assertEqual(acceptance(shared, evaluate=True, primary_scenarios=("burst", "staggered"))["primary_workloads"], 2)
+        subset = comparison_rows([row for row in runs if row["policy"] != "fixed"])
+        self.assertEqual(subset, shared)
 
     def test_search_prefetches_reusable_kv_during_tool_window(self):
         trace = Trace("kv", (Round(9, 1, tool_ns=ticks(3)), Round(9, 1, prefix=9)), tool_peak=4)
@@ -84,7 +89,10 @@ class OfflineOracleTests(unittest.TestCase):
         self.assertEqual(started["kv_reserved_bytes"], 9)
         self.assertEqual(started["tool_resident_bytes"], 4)
         sim = Simulator(device, Policy("oracle_offline"), arrivals)
-        direct = sim.run()
+        with self.assertRaisesRegex(ValueError, "explicit admission controller"):
+            sim.run()
+        candidate, _ = search_variant(device, arrivals, sim.policy, budget=32, replay=False)
+        direct = replay_selected(sim, candidate)
         self.assertIs(direct.jobs[0], sim.jobs[0])
         self.assertEqual(completion_signature(direct), completion_signature(oracle))
 
@@ -123,7 +131,7 @@ class OfflineOracleTests(unittest.TestCase):
 
     def test_impossible_workload_has_no_complete_flow(self):
         arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(2, 0),))) for job_id in range(1, 6))
-        results = prepare(profile(1), arrivals, OfflineOptions(rollouts=16, bound="analytic"))
+        results = prepare(profile(1), arrivals, OracleConfig(rollouts=16, bound="analytic"))
         self.assertEqual(results.oracle.completed, 0)
         self.assertIsNone(results.oracle.flow)
         self.assertTrue(all(outcome == "kv_allocation_exceeds_cap" for _, _, outcome in results.oracle.signature))

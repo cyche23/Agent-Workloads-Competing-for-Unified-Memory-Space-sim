@@ -1,6 +1,8 @@
 """Configuration shared by the simulator and experiment runner."""
 
-from dataclasses import dataclass
+import os
+import runpy
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from pathlib import Path
 
@@ -9,6 +11,8 @@ from ._trace_contract import trace_ids
 MIB = 1024 ** 2
 GIB = 1024 ** 3
 TICKS_PER_SECOND = 10 ** 9
+DEFAULT_ROLLOUTS = 512
+DEFAULT_SOLVE_S = 20.0
 
 
 def ticks(seconds: float) -> int:
@@ -112,3 +116,59 @@ class Experiment:
         for values in (self.sensitivity_dram_gib, self.sensitivity_restore_factors):
             if len(set(values)) != len(values) or any(not isfinite(x) or x <= 0 for x in values):
                 raise ValueError("sensitivity values must be unique, finite and positive")
+
+
+@dataclass(frozen=True)
+class OracleConfig:
+    rollouts: int = DEFAULT_ROLLOUTS
+    bound: str = "analytic"
+    solve_s: float = DEFAULT_SOLVE_S
+
+    def validate(self) -> None:
+        if type(self.rollouts) is not int or self.rollouts < 1:
+            raise ValueError("oracle.rollouts must be a positive integer")
+        if self.bound not in ("analytic", "cp-sat"):
+            raise ValueError("oracle.bound must be analytic or cp-sat")
+        if type(self.solve_s) not in (int, float) or not isfinite(self.solve_s) or self.solve_s <= 0:
+            raise ValueError("oracle.solve_s must be finite and positive")
+
+
+@dataclass(frozen=True)
+class ExecutionConfig:
+    workers: int | None = None
+
+    def validate(self) -> None:
+        if self.workers is not None and (type(self.workers) is not int or self.workers < 1):
+            raise ValueError("execution.workers must be a positive integer or None (automatic)")
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    experiment: Experiment
+    oracle: OracleConfig = field(default_factory=OracleConfig)
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+
+    def validate(self) -> None:
+        for name, kind in (("experiment", Experiment), ("oracle", OracleConfig), ("execution", ExecutionConfig)):
+            if not isinstance(getattr(self, name), kind):
+                raise ValueError(f"{name} must be a {kind.__name__}")
+        self.experiment.validate()
+        self.oracle.validate()
+        self.execution.validate()
+
+
+def resolve_config(config: RunConfig | Experiment) -> RunConfig:
+    """Normalize legacy inputs and resolve automatic defaults for every entry point."""
+    if isinstance(config, Experiment):
+        config = RunConfig(config)
+    if not isinstance(config, RunConfig):
+        raise ValueError("the config script must define CONFIG as a RunConfig or Experiment")
+    config.validate()
+    workers = config.execution.workers
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
+    return replace(config, execution=ExecutionConfig(workers))
+
+
+def load_config(path: Path) -> RunConfig:
+    return resolve_config(runpy.run_path(str(path)).get("CONFIG"))
