@@ -1,3 +1,4 @@
+import csv
 import gzip
 import json
 import subprocess
@@ -13,6 +14,8 @@ from sim.config import (
 )
 from sim.experiment import execute, run_experiment
 from sim.plan import build_plan as _build_plan
+from sim.policies import BELADY_ORACLE
+from sim.report import belady_comparison_rows, format_belady_report
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
 
@@ -179,7 +182,7 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             status = json.loads((out / "status.json").read_text())
             self.assertEqual(status["status"], "completed")
-            self.assertEqual(status["cases"], 8)
+            self.assertEqual(status["cases"], 10)
             self.assertEqual(status["acceptance"], "not_evaluated")
             config = json.loads((out / "config.json").read_text())
             self.assertEqual(config["schema_version"], 5)
@@ -188,18 +191,48 @@ class ExperimentTests(unittest.TestCase):
             plan = json.loads((out / "plan.json").read_text())
             self.assertEqual(plan["schema_version"], 3)
             self.assertEqual(plan["scenario"], "burst")
-            self.assertEqual(plan["final_replays"], 8)
+            self.assertEqual(plan["final_replays"], 10)
             self.assertEqual(plan["workers"], min(2, config["execution"]["workers"]))
-            for name in ("runs.csv", "agents.csv", "comparisons.csv", "report.md", "sources.json"):
+            for name in ("runs.csv", "agents.csv", "comparisons.csv", "belady_comparisons.csv",
+                         "report.md", "sources.json"):
                 self.assertTrue((out / name).is_file(), name)
             with gzip.open(out / "events.jsonl.gz", "rt") as stream:
                 events = [json.loads(line) for line in stream]
-            self.assertEqual(sum(event["event"] == "drained" for event in events), 8)
+            self.assertEqual(sum(event["event"] == "drained" for event in events), 10)
             starts = [event for event in events if event["event"] == "case_start"]
             self.assertEqual({event["scenario"] for event in starts}, {"burst"})
+            belady = [event for event in starts if event["policy"] == BELADY_ORACLE]
+            self.assertEqual(len(belady), 2)
+            self.assertTrue(all(event["side_limit_bytes"] is None for event in belady))
+            with (out / "belady_comparisons.csv").open() as stream:
+                pairs = list(csv.DictReader(stream))
+            self.assertEqual([row["belady_case_id"] for row in pairs], [event["case_id"] for event in belady])
+            self.assertEqual([row["shared_case_id"] for row in pairs],
+                             [event["case_id"] for event in starts if event["policy"] == "shared"])
+            self.assertIn("## 共享池 Belady 对照", (out / "report.md").read_text())
             workloads = json.loads((out / "workloads.json").read_text())
             self.assertTrue(all(arrival["arrival_ns"] == 0
                                 for workload in workloads for arrival in workload["arrivals"]))
+
+    def test_belady_comparisons_score_only_fully_completed_pairs(self):
+        runs = []
+        for seed, belady_ns in enumerate((75, 100, 125, None)):
+            workload_id = f"burst/n2/seed{seed}"
+            for policy, total_ns in (("shared", 100), (BELADY_ORACLE, belady_ns)):
+                runs.append({
+                    "workload_name": "fixture", "workload_fingerprint": "same",
+                    "workload_id": workload_id, "case_id": f"{workload_id}/{policy}",
+                    "scenario": "burst", "concurrency": 2, "seed": seed, "policy": policy,
+                    "submitted": 2, "completed": 2 if total_ns is not None else 1,
+                    "failure_reasons": "{}" if total_ns is not None else '{"kv_no_progress": 1}',
+                    "total_e2e_ns": total_ns,
+                })
+
+        rows = belady_comparison_rows(runs)
+        self.assertEqual([row["outcome"] for row in rows], ["win", "tie", "loss", "incomplete"])
+        self.assertEqual([row["savings_ns"] for row in rows], [25, 0, -25, None])
+        report = format_belady_report(rows)
+        self.assertIn('| 未完成 | `{}` | `{"kv_no_progress": 1}` |', report)
 
     def test_removed_oracle_flags_report_a_usage_error(self):
         completed = subprocess.run(

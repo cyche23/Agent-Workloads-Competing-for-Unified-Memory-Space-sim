@@ -13,7 +13,7 @@ from sim.offline_experiment import acceptance, comparison_rows, prepare
 from sim.offline_oracle import completion_signature, forecasts, replay_selected, rollout, search_variant, total_flow_ns
 from sim.oracle_bound import lower_bound
 from sim.plan import build_plan
-from sim.policies import OFFLINE_ORACLE
+from sim.policies import BELADY_ORACLE, OFFLINE_ORACLE
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
 
@@ -56,7 +56,7 @@ class OfflineOracleTests(unittest.TestCase):
                                              execution=ExecutionConfig(workers=1)), traces, workload=workload)
             tight_runs, _ = execute(tight_plan, ResultWriter(tight_out))
         self.assertEqual({row["policy"] for row in runs}, {
-            "fixed", "shared", "oracle_offline_no_prefetch", "relaxed",
+            "fixed", "shared", BELADY_ORACLE, OFFLINE_ORACLE, "relaxed",
         })
         self.assertEqual(len(schedules), 1)
         self.assertTrue(schedules[0]["case_id"].endswith("/oracle_offline_no_prefetch"))

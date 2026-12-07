@@ -1,6 +1,6 @@
 # 统一内存 Agent workload 仿真
 
-用 Agent 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池、同预算离线 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
+用 Agent 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池 LRU、同预算 Belady、同预算全轨迹 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
 
 ## 运行
 
@@ -13,6 +13,7 @@ python3 -m unittest discover -s tests -v
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
 python -m sim run --config experiment_config.py --workload workloads/balanced.py --out "$sim_run_dir" --quick
+
 ```
 
 仿真仅运行 `burst`：每个 workload 的所有任务在时刻 0 同时到达。每次运行指定一个新目录。完整运行覆盖 `concurrency` 与 `seeds` 的所有组合；加上 `--quick` 时只使用第一个 seed，并跳过完整矩阵验收。搜索预算保持配置值；需要更短的试跑时，在配置文件中降低 `oracle.rollouts`。每进入一个 workload 会打印进度，`status.json` 记录执行状态。
@@ -95,7 +96,7 @@ done
 - 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO，队首容量不足时可按全局 LRU 回收空闲 KV 或工具环境。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放。请求在回收完成后准入，每次 KV 驱逐沿用 `kv_evict_s`。宽预算组使用相同的准入次序。
 - 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀完整驻留或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
 
-## 全轨迹 Oracle 与优化上界
+## 驱逐策略与全轨迹 Oracle
 
 `sim run` 默认运行无预取的全轨迹 oracle。可以在 `experiment_config.py` 中将 Oracle 配置改为 `oracle=OracleConfig(rollouts=128)`，再运行较小搜索预算的 quick 实验。
 
@@ -110,14 +111,23 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 python -m sim run --config experiment_config.py --workload workloads/balanced.py --out results/offline-oracle-full
 ```
 
-每个 workload 运行两类同预算基线、一个全轨迹 oracle 和一个宽预算诊断组。
+每个 workload 运行两类同预算基线、一个 Belady 策略、一个全轨迹 oracle 和一个宽预算诊断组。
 
 | 策略 | 作用 |
 | --- | --- |
 | `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
 | `shared` | 使用同预算共享池、统一 FIFO、驻留命中直通和全局 LRU。 |
+| `belady_oracle` | 沿用 `shared` 的准入和回收机制，按两侧对象的下一次内存申请选择驱逐顺序；返回时间因另一侧准入阻塞而未知的对象最后按 LRU 回收。 |
 | `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。工具和 KV 恢复由实际请求触发。 |
 | `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
+
+Belady 把每个 Agent 的 KV 和工具环境作为两个驻留对象。遇到可满足但需要在多个候选对象中选择的回收时，从当前事件、队列、GPU 和磁盘状态复制一份保留真实容量的预测副本，不使用 `relaxed`，也不启动新的驱逐。预测继续推进已准入工作，并允许按原有 FIFO 和驻留命中规则无需驱逐即可满足的申请准入。“返回”指下一次申请提交，而非准入或执行完成。
+
+每个对象的预测结果分为 `known`（提交时间和顺序已知）、`never`（根据剩余轨迹确定不再申请）和 `blocked`（未来申请依赖另一侧解除准入阻塞）。处理完同一时刻的事件和可直接准入的申请后，仍因容量不足、FIFO 等待或驱逐未完成而阻塞的请求停留在准入边界；对应对象本次记为 `blocked`，不等待之后自然释放内存再补算。已经提交且仍在排队的对象自身属于 `known`，但只有满足驻留命中条件且新增用量能放入未预留空间时，才能跳过 FIFO。
+
+驱逐依次选择 `never`、预测中提交最晚的 `known`、已经提交但仍在排队的 `known`，最后才在 `blocked` 中按 LRU 选择。同纳秒申请按提交顺序倒序，`never` 组内也按 LRU。每次回收仅生成一次排序，选够空间即停止。KV 从尾部按缺口释放完整 token，工具环境整份释放，实际准入等待内存物理释放。预测不包含本次所选驱逐产生的后续影响，驱逐收益以实际配对回放衡量。
+
+`belady_comparisons.csv` 按同一 workload 和 seed 对比 Belady 与共享池 LRU。双方全量完成时，累计端到端时延差为 `shared − belady_oracle`，正值表示 Belady 更快。如果任一方未完成全部任务，则记录完成数和失败原因，时延差留空。
 
 搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。请求触发的回收使用相同的按缺口规则，主动驱逐释放选中的整份空闲 KV 或工具环境。`oracle.rollouts` 默认为每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
 
@@ -135,7 +145,9 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 | `runs.csv`、`agents.csv` | 逐 seed 的运行和 Agent 指标、失败原因、队首和队尾等待、驻留命中直通和 oracle 越序准入 |
 | `events.jsonl.gz` | 纳秒粒度的回放事件、内存账本、驱逐和恢复 |
 | `oracle_schedules.json` | 每个 workload 的获选 oracle 调度和回放次数 |
-| `comparisons.csv`、`report.md` | 最佳固定分区、累计端到端时延、同预算基线对比和最优性差距上界 |
+| `comparisons.csv` | 全轨迹 oracle 与同预算基线的累计时延、最佳固定分区和最优性差距上界 |
+| `belady_comparisons.csv` | 逐 workload 的共享池 LRU 与 Belady 配对结果 |
+| `report.md` | 全轨迹 oracle 验收和共享池 Belady 对照 |
 
 Goodput 的分母为首个到达到最后一个任务终态之间的时间。部分失败时结合完成数和成对完成样本一起解读。结果是当前假设下的仿真证据。真实设备的内存占用、批吞吐和恢复开销仍需独立校准。
 
@@ -156,6 +168,11 @@ python -m sim plot-memory \
   --case burst/n8/seed0/fixed90 \
   --case burst/n8/seed0/shared \
   --case burst/n8/seed0/oracle_offline_no_prefetch \
+  --case burst/n8/seed0/belady_oracle \
+  --case burst/n4/seed0/fixed90 \
+  --case burst/n4/seed0/shared \
+  --case burst/n4/seed0/oracle_offline_no_prefetch \
+  --case burst/n4/seed0/belady_oracle \
   --out "${sim_run_dir}-memory"
 
 python -m sim plot-memory \
@@ -180,8 +197,6 @@ python -m sim plot-memory \
 
 ```bash
 python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
-
-python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/offline-oracle-quick-latency"
 ```
 
 每个场景与 workload 指纹单独生成面板，再按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、配方指纹、并发度和策略下的每次 trace 重放等权计入均值；不同配方不会合并，旧结果进入独立的旧格式分组。
@@ -199,6 +214,25 @@ python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/o
 
 运行计划直接展开并发度与 seed，不再维护多场景抽象或场景专用配置。新增策略时集中维护 `PolicySpec` 和相应控制逻辑；比较关系由 `ComparisonSpec` 显式指定，只汇总输入中具备所需策略的 workload。
 
-引擎不再隐式发起 Oracle 搜索。Python 调用方可以显式使用 `search_variant(..., budget=...)` 搜索并回放，或者用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False, *, workload, workload_file=None, dry_run=False)`；原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
+用 `Policy("belady_oracle")` 调用 `Simulator.run()` 即可运行 Belady。全轨迹 Oracle 通过 `search_variant(..., budget=...)` 搜索并回放，也可以用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以全轨迹 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False, *, workload, workload_file=None, dry_run=False)`。原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
 
 `config.json` 的 `schema_version` 为 4，保存系统配置与独立 `workload`。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 增加 `workload_name`、`workload_fingerprint`，Agent 行增加 `group`、`class_id`；计量口径不变。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。
+
+## 一次性运行脚本
+```bash
+sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
+conda activate aws-py310
+python -m sim run --config experiment_config.py --workload workloads/swe_masking.py --out "$sim_run_dir" --quick
+python -m sim plot-memory \
+  --run "$sim_run_dir" \
+  --case burst/n8/seed0/fixed90 \
+  --case burst/n8/seed0/shared \
+  --case burst/n8/seed0/oracle_offline_no_prefetch \
+  --case burst/n8/seed0/belady_oracle \
+  --case burst/n4/seed0/fixed90 \
+  --case burst/n4/seed0/shared \
+  --case burst/n4/seed0/oracle_offline_no_prefetch \
+  --case burst/n4/seed0/belady_oracle \
+  --out "${sim_run_dir}-memory"
+python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
+```

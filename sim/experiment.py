@@ -16,6 +16,7 @@ from .offline_oracle import replay_candidate
 from .oracle_bound import require_cp_sat
 from .plan import RunPlan, WorkloadCase, build_plan
 from .policies import BASELINE_POLICIES, POLICY_SPECS
+from .report import belady_comparison_rows, format_belady_report
 from .results import ResultWriter
 from .trace import load_traces
 
@@ -148,12 +149,17 @@ def run_experiment(
         writer.csv("agents.csv", jobs)
         comparisons = comparison_rows(runs)
         writer.csv("comparisons.csv", comparisons)
+        belady_comparisons = belady_comparison_rows(runs)
+        writer.csv("belady_comparisons.csv", belady_comparisons)
         summaries = {
             name: acceptance([row for row in comparisons if row["baseline_policy"] == name],
                              evaluate=plan.evaluate_acceptance)
             for name in BASELINE_POLICIES
         }
-        write_offline_report(out / "report.md", comparisons, summaries, plan.config.oracle)
+        report = out / "report.md"
+        write_offline_report(report, comparisons, summaries, plan.config.oracle)
+        with report.open("a", encoding="utf-8") as stream:
+            stream.write(format_belady_report(belady_comparisons))
         verdicts = {value["acceptance"] for value in summaries.values()}
         writer.json("status.json", {
             "status": "completed", "cases": len(runs), "agent_replays": len(jobs),

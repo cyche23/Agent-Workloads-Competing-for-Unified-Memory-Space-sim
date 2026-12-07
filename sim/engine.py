@@ -2,17 +2,26 @@
 
 import heapq
 from collections import Counter, deque
+from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import chain, count, islice
 from math import ceil
 from typing import Callable, Literal
 
 from .config import Profile, TICKS_PER_SECOND, ticks
-from .policies import Policy, Side
+from .policies import BELADY_ORACLE, Policy, Side
 from .trace import Round, Trace
 
 Queue = Literal["kv", "tool", "global"]
+MemoryObject = tuple[int, Side]
 SIDES: tuple[Side, Side] = ("kv", "tool")
+
+
+@dataclass(frozen=True)
+class _NextReturn:
+    state: Literal["known", "never", "blocked"]
+    submitted_at: int | None = None
+    order: int | None = None
 
 
 @dataclass(frozen=True)
@@ -394,9 +403,15 @@ class Simulator:
         if slot.state == "evicting":
             return False
 
+        candidates = self.eviction_candidates(request)
+        if self.policy.name == BELADY_ORACLE and len(candidates) > 1:
+            if side_free + sum(victim.slots[victim_side].resident for victim, victim_side in candidates) < needed:
+                return False
+            candidates = self._belady_order(candidates)
+
         selected = []
         recoverable = side_free
-        for victim, victim_side in self.eviction_candidates(request):
+        for victim, victim_side in candidates:
             selected.append((victim, victim_side))
             recoverable += victim.slots[victim_side].resident
             if recoverable >= needed:
@@ -434,6 +449,125 @@ class Simulator:
              and other.slots[victim_side].state == "idle" and other.slots[victim_side].resident),
             key=lambda candidate: (candidate[0].slots[candidate[1]].last_used, candidate[0].id),
         )
+
+    def _belady_order(self, candidates: list[tuple[Job, Side]]) -> list[tuple[Job, Side]]:
+        pending = {
+            (request.job.id, request.side)
+            for request in self.waiting["global"]
+        }
+        objects = {(job.id, side) for job, side in candidates}
+        forecast = self._forecast_submissions(objects)
+
+        def next_use(candidate: tuple[Job, Side]) -> tuple[int, int, int]:
+            job, side = candidate
+            identity = (job.id, side)
+            result = forecast[identity]
+            if result.state == "never":
+                return (3, 0, 0)
+            if result.state == "blocked":
+                return (0, 0, 0)
+            assert result.submitted_at is not None and result.order is not None
+            return (1 if identity in pending else 2, result.submitted_at, result.order)
+
+        # Stable sorting preserves LRU within both the never and blocked groups.
+        return sorted(candidates, key=next_use, reverse=True)
+
+    @staticmethod
+    def _has_future_submission(job: Job, side: Side) -> bool:
+        if job.terminal_at is not None:
+            return False
+        if side == "kv":
+            return job.phase in ("", "program_wait", "kv_memory_wait") or job.turn + 1 < len(job.arrival.trace.rounds)
+        # Once the current tool request has been submitted, only later rounds
+        # can submit another one. Pending requests are handled before this check.
+        start = job.turn + (job.phase in ("tool_memory_wait", "tool_restore", "tool_execute"))
+        return any(round_.tools or round_.tool_ns for round_ in job.arrival.trace.rounds[start:])
+
+    def _forecast_submissions(self, objects: set[MemoryObject]) -> dict[MemoryObject, _NextReturn]:
+        """Predict until each object's next submission or first admission barrier."""
+        if not objects:
+            return {}
+        unresolved = objects.copy()
+        submissions: dict[MemoryObject, _NextReturn] = {}
+        for request in self.waiting["global"]:
+            identity = (request.job.id, request.side)
+            if identity in unresolved:
+                submissions[identity] = _NextReturn("known", request.submitted_at, request.order)
+                unresolved.remove(identity)
+        for job in self.jobs:
+            for side in SIDES:
+                identity = (job.id, side)
+                if identity in unresolved and not self._has_future_submission(job, side):
+                    submissions[identity] = _NextReturn("never")
+                    unresolved.remove(identity)
+        if not unresolved:
+            return submissions
+
+        def observe(row: dict) -> None:
+            if row["event"] == "submit":
+                identity = (row["job_id"], row["side"])
+                if identity in unresolved:
+                    submissions[identity] = _NextReturn("known", row["at_ns"], row["request_order"])
+                    unresolved.remove(identity)
+            elif row["event"] == "terminal":
+                for side in SIDES:
+                    identity = (row["job_id"], side)
+                    if identity in unresolved:
+                        submissions[identity] = _NextReturn("never" if row["outcome"] == "completed" else "blocked")
+                        unresolved.remove(identity)
+
+        # Copy the event callbacks and their mutable arguments together with the simulator.
+        # The profile and arrivals are immutable, and the live log can own an open stream.
+        memo: dict[int, object] = {id(job.arrival): job.arrival for job in self.jobs}
+        memo[id(self.profile)] = self.profile
+        if self.log is not None:
+            memo[id(self.log)] = None
+        snapshot = deepcopy(self, memo)
+        snapshot.log = observe
+        snapshot.measure_memory = False
+        parked: set[int] = set()
+
+        def admit() -> None:
+            queue = snapshot.waiting["global"]
+            while queue:
+                head = queue[0]
+                reclaim = snapshot.reclaims.get("global")
+                if reclaim is not None and not reclaim.remaining and head.job.id not in parked:
+                    snapshot.try_admit(head)
+                    continue
+                # Keep the actual head as the FIFO barrier, but never let a
+                # previously blocked request bypass after natural memory release.
+                eligible = deque([head])
+                eligible.extend(request for request in islice(queue, 1, None) if request.job.id not in parked)
+                hit = snapshot.resident_hit(eligible)
+                if hit is not None:
+                    snapshot.start_request(hit, snapshot.target(hit), bypass=True)
+                    continue
+                if reclaim is not None or head.job.id in parked:
+                    break
+                slot = head.job.slots[head.side]
+                target = snapshot.target(head)
+                if slot.state == "evicting" or target > snapshot.capacity or target - slot.resident > snapshot.free_bytes():
+                    break
+                # This guarded path cannot initiate a new reclaim or fail an
+                # over-cap request. Existing events and reclaims may still finish.
+                snapshot.try_admit(head)
+            if snapshot.has_events_now:
+                return
+            # Exhaust same-time events and immediately admissible work before
+            # freezing all remaining FIFO/capacity/eviction admission barriers.
+            for request in queue:
+                parked.add(request.job.id)
+                other_side: Side = "tool" if request.side == "kv" else "kv"
+                identity = (request.job.id, other_side)
+                if identity in unresolved:
+                    submissions[identity] = _NextReturn("blocked")
+                    unresolved.remove(identity)
+
+        snapshot.replay(admission=admit, stop_when=lambda: not unresolved)
+        for identity in unresolved:
+            submissions[identity] = _NextReturn("blocked")
+        return submissions
 
     def start_reclaim(
         self, request: Request, needed: int, side_free: int,
@@ -730,14 +864,17 @@ class Simulator:
 
     def replay(
         self, until: int | None = None, *, admission: Callable[[], None] | None = None,
+        stop_when: Callable[[], bool] | None = None,
     ) -> bool:
-        """Advance through events, returning whether the event stream drained by the cutoff."""
+        """Advance through events, returning false if a cutoff interrupts the replay."""
         admit = self.admit if admission is None else admission
         while True:
             while self.events and self.events[0][0] == self.now:
                 _, _, _, callback, args = heapq.heappop(self.events)
                 callback(*args)
             admit()
+            if stop_when is not None and stop_when():
+                return False
             if self.events and self.events[0][0] == self.now:
                 continue
             self.dispatch()

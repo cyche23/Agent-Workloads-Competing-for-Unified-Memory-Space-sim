@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 Side = Literal["kv", "tool"]
+BELADY_ORACLE = "belady_oracle"
 OFFLINE_ORACLE = "oracle_offline_no_prefetch"
 
 
@@ -20,6 +21,7 @@ class PolicySpec:
 POLICY_SPECS = {
     "fixed": PolicySpec("per_side_fifo", "per_side_lru_with_partial_kv", global_queue=False, baseline=True),
     "shared": PolicySpec("global_fifo_with_resident_hits", "global_lru_with_partial_kv", baseline=True),
+    BELADY_ORACLE: PolicySpec("global_fifo_with_resident_hits", "rolling_belady_with_partial_kv"),
     OFFLINE_ORACLE: PolicySpec(
         "whole_trace_program_and_round_search", "whole_trace_search_with_partial_kv", queues_programs=True,
     ),

@@ -1,9 +1,13 @@
 import unittest
 from dataclasses import replace
+from functools import partial
+from threading import Lock
+from unittest.mock import patch
 
 from sim.config import GIB, MIB, Profile, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.offline_oracle import search_variant
+from sim.policies import BELADY_ORACLE
 from sim.trace import Round, ToolCall, Trace
 
 
@@ -265,6 +269,254 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(admitted["request_order"], reclaim["request_order"])
         self.assertEqual(result.counters["kv_request_tool_evictions"], 1)
 
+    def test_belady_ranks_both_sides_then_reclaims_only_the_kv_shortfall(self):
+        idle_tool = Trace("idle_tool", (window(4, 0, 1), window(0, 6, 1)), 4, 4)
+        idle_kv = Trace("idle_kv", (window(3, 0, 3), Round(3, 0, 3)), 1, 1)
+        newcomer = Trace("newcomer", (Round(9, 0),))
+        arrivals = (Arrival(1, idle_tool), Arrival(2, idle_kv), Arrival(3, newcomer, ticks(1.5)))
+        self.run_case(profile(18), Policy("shared"), *arrivals)
+        lru, = self.events("reclaim_start", job_id=3)
+        self.assertEqual(lru["victims"], [{"job_id": 2, "side": "kv"}, {"job_id": 1, "side": "tool"}])
+
+        result = self.run_case(profile(18), Policy(BELADY_ORACLE), *arrivals)
+        reclaim, = self.events("reclaim_start", job_id=3)
+        self.assertEqual(reclaim["victims"], [{"job_id": 1, "side": "tool"}, {"job_id": 2, "side": "kv"}])
+        evictions = self.events("evict_start", request_order=reclaim["request_order"])
+        self.assertEqual([(row["side"], row["bytes_to_free"]) for row in evictions], [("tool", 4), ("kv", 1)])
+        finishes = self.events("evict_finish", request_order=reclaim["request_order"])
+        admitted, = self.events("admit", job_id=3)
+        self.assertEqual(admitted["at_ns"], max(row["at_ns"] for row in finishes))
+        self.assertTrue(all(job.outcome == "completed" for job in result.jobs))
+
+    def test_belady_prioritizes_objects_without_a_future_request(self):
+        idle_tool = Trace("idle_tool", (window(4, 0, 1), Round(0, 6)), 4, 4)
+        idle_kv = Trace("idle_kv", (window(3, 0, 9), Round(3, 0, 3)), 1, 1)
+        newcomer = Trace("newcomer", (Round(6, 0),))
+        result = self.run_case(
+            profile(18), Policy(BELADY_ORACLE), Arrival(1, idle_tool),
+            Arrival(2, idle_kv), Arrival(3, newcomer, ticks(1.5)),
+        )
+        reclaim, = self.events("reclaim_start", job_id=3)
+        self.assertEqual(reclaim["victims"], [{"job_id": 1, "side": "tool"}])
+        self.assertFalse(self.events("submit", job_id=1, side="tool", turn=2))
+        self.assertEqual(result.jobs[1].counts["reused_prompt_tokens"], 3)
+
+    def test_belady_protects_a_pending_request_before_forecast_requests(self):
+        idle_tool = Trace("idle_tool", (window(4, 0, 1), window(0, 6, 1)), 4, 4)
+        pending_kv = Trace("pending_kv", (window(3, 0, 3), Round(9, 0, 3)), 0, 5)
+        newcomer = Trace("newcomer", (Round(9, 0),))
+        self.run_case(
+            profile(18), Policy(BELADY_ORACLE), Arrival(1, idle_tool),
+            Arrival(2, pending_kv), Arrival(3, newcomer, ticks(1.5)),
+        )
+        reclaim, = self.events("reclaim_start", job_id=3)
+        queued, = self.events("submit", job_id=2, side="kv", turn=2)
+        admitted, = self.events("admit", job_id=2, side="kv", turn=2)
+        self.assertEqual(queued["at_ns"], reclaim["at_ns"])
+        self.assertGreater(admitted["at_ns"], reclaim["at_ns"])
+        self.assertEqual(reclaim["victims"], [{"job_id": 1, "side": "tool"}])
+
+    def test_belady_breaks_equal_submission_times_by_request_order(self):
+        warm = Trace("warm", (window(4, 0, 3), Round(4, 0, 4)), 1, 1)
+        newcomer = Trace("newcomer", (Round(8, 0),))
+        result = self.run_case(
+            profile(16), Policy(BELADY_ORACLE), Arrival(1, warm),
+            Arrival(2, warm), Arrival(3, newcomer, ticks(1)),
+        )
+        reclaim, = self.events("reclaim_start", job_id=3)
+        first, second = self.events("submit", side="kv", turn=2)
+        self.assertEqual(first["at_ns"], second["at_ns"])
+        self.assertLess(first["request_order"], second["request_order"])
+        self.assertEqual(reclaim["victims"], [{"job_id": second["job_id"], "side": "kv"}])
+        self.assertEqual(result.jobs[1].counts["reused_prompt_tokens"], 2)
+
+    def test_belady_forecast_isolated_with_inflight_gpu_and_checkpoint_read(self):
+        tool_job = Trace("restoring", (window(0, 0, 1), Round(0, 0)), 4, 6)
+        gpu_job = Trace("decoding", (window(0, 4, 1),))
+        rows = []
+
+        def emit(lock, row):
+            with lock:
+                rows.append(row)
+
+        sim = Simulator(
+            profile(16), Policy(BELADY_ORACLE), (Arrival(1, tool_job), Arrival(2, gpu_job)),
+            partial(emit, Lock()), measure_memory=True,
+        )
+        sim.set_slot(sim.jobs[0], "tool", "evicted", 0)
+        self.assertFalse(sim.replay(until=ticks(0.25)))
+        self.assertEqual(sim.jobs[0].slots["tool"].state, "restoring")
+        self.assertEqual([job.id for job in sim.gpu_batch], [2])
+        queued_events = sim.events.copy()
+        counters = sim.counters.copy()
+        logged = rows.copy()
+        projected = sim._forecast_submissions({(1, "kv"), (2, "tool")})
+        self.assertEqual(sim.now, ticks(0.25))
+        self.assertEqual(sim.events, queued_events)
+        self.assertEqual(sim.counters, counters)
+        self.assertEqual(rows, logged)
+        self.assertEqual(sim.jobs[0].turn, 0)
+        self.assertEqual(sim.jobs[1].decode_left, 4)
+        self.assertEqual({value.state for value in projected.values()}, {"known"})
+        self.assertEqual({key: value.submitted_at for key, value in projected.items()},
+                         {(1, "kv"): ticks(3.5), (2, "tool"): ticks(4)})
+
+        sim.run()
+        self.log = rows
+        self.assertEqual(len(self.events("checkpoint_io_finish", direction="read")), 1)
+        self.assertEqual(len(self.events("terminal")), 2)
+        for (job_id, side), prediction in projected.items():
+            submit, = self.events("submit", job_id=job_id, side=side, at_ns=prediction.submitted_at)
+            self.assertEqual(submit["request_order"], prediction.order)
+
+    def belady_ordering_snapshot(self, target):
+        never = Trace("no_more_tools", (Round(1, 0),))
+        far = Trace("far_kv", (window(2, 0, 8), Round(2, 0, 2)))
+        near = Trace("near_kv", (window(2, 0, 3), Round(2, 0, 2)))
+        pending = Trace("pending_kv", (Round(8, 0, 2),))
+        blocked = Trace("blocked_tool", (window(4, 0, 1),), 2, 2)
+        newcomer = Trace("newcomer", (Round(target, 0),))
+        sim = Simulator(
+            profile(12), Policy(BELADY_ORACLE),
+            tuple(Arrival(i, trace) for i, trace in enumerate((never, far, near, pending, blocked, blocked, newcomer), 1)),
+            self.log.append,
+        )
+        # Model a decision point with warm idle resources and two running tools.
+        sim.events.clear()
+        for job, side in zip(sim.jobs[:6], ("tool", "kv", "kv", "kv", "tool", "tool")):
+            sim.set_slot(job, side, "idle", 2)
+        sim.jobs[4].slots["tool"].last_used = 2
+        sim.jobs[5].slots["tool"].last_used = 1
+        sim.start_tool(sim.jobs[1])
+        sim.start_tool(sim.jobs[2])
+        for job in (sim.jobs[6], sim.jobs[3], sim.jobs[0], sim.jobs[4], sim.jobs[5]):
+            sim.submit(job, "kv")
+        return sim
+
+    def test_belady_orders_never_future_pending_then_blocked_lru(self):
+        expected = [(1, "tool"), (2, "kv"), (3, "kv"), (4, "kv"), (6, "tool"), (5, "tool")]
+        for target in (6, 8, 10, 12):
+            with self.subTest(target=target):
+                self.log = []
+                sim = self.belady_ordering_snapshot(target)
+                head = sim.waiting["global"][0]
+                candidates = sim.eviction_candidates(head)
+                predicted = sim._forecast_submissions({(job.id, side) for job, side in candidates})
+                self.assertEqual(predicted[1, "tool"].state, "never")
+                self.assertEqual(predicted[2, "kv"].submitted_at, ticks(8))
+                self.assertEqual(predicted[3, "kv"].submitted_at, ticks(3))
+                self.assertEqual(predicted[4, "kv"].submitted_at, 0)
+                self.assertEqual([predicted[i, "tool"].state for i in (5, 6)], ["blocked", "blocked"])
+                ordered = sim._belady_order(candidates)
+                self.assertEqual([(job.id, side) for job, side in ordered], expected)
+                self.assertTrue(sim.try_admit(head))
+                reclaim, = self.events("reclaim_start")
+                self.assertEqual([(victim["job_id"], victim["side"]) for victim in reclaim["victims"]],
+                                 expected[:target // 2])
+
+    def test_belady_forecast_never_relaxes_evicts_or_fails_blocked_jobs(self):
+        self.log = []
+        sim = self.belady_ordering_snapshot(10)
+        before_events = sim.events.copy()
+        before_waiting = tuple(sim.waiting["global"])
+        before_log = self.log.copy()
+        with patch("sim.engine.Policy", side_effect=AssertionError("forecast changed policy")), \
+                patch.object(Simulator, "start_eviction", side_effect=AssertionError("forecast evicted")), \
+                patch.object(Simulator, "fail_blocked_requests", side_effect=AssertionError("forecast failed jobs")):
+            prediction = sim._forecast_submissions({(1, "tool"), (2, "kv"), (5, "tool")})
+        self.assertEqual(prediction[1, "tool"].state, "never")
+        self.assertEqual(prediction[2, "kv"].state, "known")
+        self.assertEqual(prediction[5, "tool"].state, "blocked")
+        self.assertEqual(sim.events, before_events)
+        self.assertEqual(tuple(sim.waiting["global"]), before_waiting)
+        self.assertEqual(self.log, before_log)
+        self.assertTrue(all(job.terminal_at is None for job in sim.jobs))
+
+    def test_belady_all_blocked_falls_back_to_lru_with_stable_ties(self):
+        warm = Trace("warm_tool", (window(2, 0, 1),), 2, 2)
+        for timestamps, expected in (((1, 0), [2, 1]), ((0, 0), [1, 2])):
+            with self.subTest(timestamps=timestamps):
+                sim = Simulator(profile(4), Policy(BELADY_ORACLE), (Arrival(1, warm), Arrival(2, warm)))
+                sim.events.clear()
+                for job, last_used in zip(sim.jobs, timestamps):
+                    sim.set_slot(job, "tool", "idle", 2)
+                    job.slots["tool"].last_used = last_used
+                    sim.submit(job, "kv")
+                candidates = sim.eviction_candidates(sim.waiting["global"][0])
+                self.assertEqual([result.state for result in sim._forecast_submissions({(1, "tool"), (2, "tool")}).values()],
+                                 ["blocked", "blocked"])
+                self.assertEqual([job.id for job, _ in sim._belady_order(candidates)], expected)
+
+    def test_belady_forecast_does_not_unblock_after_natural_release(self):
+        warm = Trace("warm_tool", (window(2, 0, 1), Round(4, 0, 2), window(8, 0, 1, 4)), 2, 2)
+        releasing = Trace("releasing", (Round(0, 8), window(2, 0, 1, 1)))
+        sim = Simulator(profile(14), Policy(BELADY_ORACLE), (Arrival(1, warm), Arrival(2, releasing)))
+        self.assertFalse(sim.replay(until=ticks(1.3)))
+        self.assertEqual(sim.jobs[0].turn, 1)
+        self.assertEqual(sim.jobs[0].slots["tool"].state, "idle")
+        admitted = []
+        start_request = Simulator.start_request
+
+        def track(snapshot, request, target, **kwargs):
+            admitted.append((request.job.id, request.job.turn))
+            start_request(snapshot, request, target, **kwargs)
+
+        with patch.object(Simulator, "start_request", track):
+            prediction = sim._forecast_submissions({(1, "tool"), (2, "tool")})
+        self.assertEqual(prediction[1, "tool"].state, "blocked")
+        self.assertIsNone(prediction[1, "tool"].submitted_at)
+        self.assertEqual(prediction[2, "tool"].state, "known")
+        self.assertEqual(prediction[2, "tool"].submitted_at, ticks(8.5))
+        self.assertNotIn((1, 2), admitted)
+        self.assertIn((2, 1), admitted)
+
+    def test_belady_forecast_allows_intermediate_admission_without_eviction(self):
+        warm = Trace("warm_tool", (window(2, 0, 1), Round(4, 0, 2), window(8, 0, 1, 4)), 2, 2)
+        sim = Simulator(profile(10), Policy(BELADY_ORACLE), (Arrival(1, warm),))
+        self.assertFalse(sim.replay(until=ticks(1.3)))
+        prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
+        self.assertEqual(prediction.state, "known")
+        self.assertEqual(prediction.submitted_at, ticks(1.8))
+        rows = []
+        sim.log = rows.append
+        sim.run()
+        submit, = [row for row in rows if row["event"] == "submit" and row["side"] == "tool"]
+        self.assertEqual((submit["at_ns"], submit["request_order"]), (prediction.submitted_at, prediction.order))
+        self.assertFalse(any(row["event"] == "evict_start" for row in rows))
+
+    def test_belady_forecast_checks_resident_bypass_before_fifo_blocking(self):
+        anchor = Trace("anchor", (Round(0, 8),))
+        head = Trace("head", (Round(7, 0),))
+        # A complete prefix still cannot bypass when its growth exceeds free space.
+        # An incomplete prefix cannot bypass even when its growth fits.
+        for prompt, prefix, expected in ((5, 4, "known"), (6, 4, "blocked"), (5, 5, "blocked")):
+            with self.subTest(prompt=prompt, prefix=prefix):
+                warm = Trace("warm_tool", (window(4, 0, 2), window(prompt, 0, 1, prefix)), 1, 1)
+                sim = Simulator(
+                    profile(14), Policy(BELADY_ORACLE),
+                    (Arrival(1, warm), Arrival(2, anchor), Arrival(3, head, ticks(1))),
+                )
+                self.assertFalse(sim.replay(until=ticks(2.3)))
+                prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
+                self.assertEqual(prediction.state, expected)
+                if expected == "known":
+                    self.assertEqual(prediction.submitted_at, ticks(2.5))
+
+    def test_belady_forecast_blocks_dependency_on_inflight_eviction(self):
+        warm = Trace("warm_tool", (window(6, 0, 1, 4),), 2, 2)
+        newcomer = Trace("newcomer", (Round(2, 0),))
+        sim = Simulator(profile(6), Policy(BELADY_ORACLE), (Arrival(1, warm), Arrival(2, newcomer)))
+        sim.events.clear()
+        sim.set_slot(sim.jobs[0], "kv", "idle", 4)
+        sim.set_slot(sim.jobs[0], "tool", "idle", 2)
+        sim.submit(sim.jobs[1], "kv")
+        sim.submit(sim.jobs[0], "kv")
+        sim.start_reclaim(sim.waiting["global"][0], 2, 0, [(sim.jobs[0], "kv")])
+        prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
+        self.assertEqual(prediction.state, "blocked")
+        self.assertEqual(sim.jobs[0].slots["kv"].state, "evicting")
+        self.assertEqual(sim.reclaims["global"].remaining, 1)
+
     def test_fifo_blocks_a_smaller_cold_request_behind_head(self):
         anchor = Trace("anchor", (Round(0, 8),))
         head = Trace("head", (Round(6, 0),))
@@ -352,7 +604,7 @@ class SimulatorTests(unittest.TestCase):
     def test_replay_is_deterministic(self):
         trace = Trace("same", (window(8, 1, 3), Round(7, 2, 6)), 1, 2)
         arrivals = (Arrival(2, trace, ticks(0.25)), Arrival(1, trace))
-        for name in ("shared", "oracle_offline_no_prefetch"):
+        for name in ("shared", BELADY_ORACLE, "oracle_offline_no_prefetch"):
             with self.subTest(policy=name):
                 first = self.run_case(profile(17), Policy(name), *arrivals)
                 log = self.log
