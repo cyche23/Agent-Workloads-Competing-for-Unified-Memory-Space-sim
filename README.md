@@ -156,6 +156,7 @@ python -m sim plot-memory \
   --run "$sim_run_dir" \
   --case burst/n8/seed0/fixed90 \
   --case burst/n8/seed0/shared \
+  --case burst/n8/seed0/oracle_offline \
   --out "${sim_run_dir}-memory"
 
 python -m sim plot-memory \
