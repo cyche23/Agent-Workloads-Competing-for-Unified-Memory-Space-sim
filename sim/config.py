@@ -30,10 +30,70 @@ class Sources:
     class_ids: tuple[str, ...] | None = None
 
     def validate(self) -> None:
+        if not isinstance(self.dataset, Path):
+            raise ValueError("sources.dataset must be a Path")
         if self.trace_ids is not None:
             trace_ids(self.trace_ids, "sources.trace_ids")
         if self.class_ids is not None:
             trace_ids(self.class_ids, "sources.class_ids", kind="class")
+
+
+@dataclass(frozen=True)
+class TraceGroup:
+    name: str
+    weight: float
+    class_ids: tuple[str, ...] | None = None
+    trace_ids: tuple[str, ...] | None = None
+    match: dict[str, str] = field(default_factory=dict)
+
+    def validate(self) -> None:
+        trace_ids((self.name,), "group.name")
+        if type(self.weight) not in (int, float) or not isfinite(self.weight) or self.weight < 0:
+            raise ValueError(f"group {self.name}: weight must be finite and nonnegative")
+        for name in ("class_ids", "trace_ids"):
+            values = getattr(self, name)
+            if values is not None:
+                trace_ids(values, f"group {self.name}.{name}")
+        allowed = {"tool_environment_id", "agent_harness_id", "model"}
+        if not isinstance(self.match, dict) or set(self.match).difference(allowed):
+            raise ValueError(f"group {self.name}: unknown match field; expected {sorted(allowed)}")
+        if any(not isinstance(value, str) or not value.strip() for value in self.match.values()):
+            raise ValueError(f"group {self.name}: match values must be nonempty strings")
+
+
+@dataclass(frozen=True)
+class WorkloadConfig:
+    name: str
+    sources: Sources
+    groups: tuple[TraceGroup, ...]
+    replacement: bool = True
+
+    def validate(self) -> None:
+        trace_ids((self.name,), "workload.name")
+        if not isinstance(self.sources, Sources):
+            raise ValueError("workload.sources must be Sources")
+        self.sources.validate()
+        if not self.groups or any(not isinstance(group, TraceGroup) for group in self.groups):
+            raise ValueError("workload.groups must contain TraceGroup values")
+        for group in self.groups:
+            group.validate()
+        if len({group.name for group in self.groups}) != len(self.groups):
+            raise ValueError("workload.groups must have unique names")
+        if not any(group.weight > 0 for group in self.groups):
+            raise ValueError("workload requires at least one positive weight")
+        if type(self.replacement) is not bool:
+            raise ValueError("workload.replacement must be a bool")
+
+
+def load_workload(path: Path) -> WorkloadConfig:
+    workload = runpy.run_path(str(path)).get("WORKLOAD")
+    if not isinstance(workload, WorkloadConfig):
+        raise ValueError("the workload script must define WORKLOAD as a WorkloadConfig")
+    workload.validate()
+    dataset = workload.sources.dataset
+    if not dataset.is_absolute():
+        dataset = path.resolve().parent / dataset
+    return replace(workload, sources=replace(workload.sources, dataset=dataset.resolve()))
 
 
 @dataclass(frozen=True)
@@ -85,14 +145,12 @@ class Profile:
 
 @dataclass(frozen=True)
 class Experiment:
-    sources: Sources
     profile: Profile
     concurrency: tuple[int, ...]
     inference_splits: tuple[int, ...]
     seeds: tuple[int, ...]
 
     def validate(self) -> None:
-        self.sources.validate()
         self.profile.validate()
         for field in ("concurrency", "inference_splits", "seeds"):
             values = getattr(self, field)

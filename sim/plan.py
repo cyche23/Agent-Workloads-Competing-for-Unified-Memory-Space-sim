@@ -1,11 +1,12 @@
-"""Expand burst concurrency and seed combinations into a deterministic run plan."""
+"""Expand concurrency and seed combinations into a deterministic mixed run plan."""
 
 from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
-from .config import ExecutionConfig, Experiment, RunConfig, resolve_config
+from .config import ExecutionConfig, Experiment, RunConfig, WorkloadConfig, resolve_config
 from .engine import Arrival
 from .policies import Policy, policy_matrix
+from .sampling import Sampling, resolve_sampling
 from .trace import Trace
 
 
@@ -14,6 +15,8 @@ class WorkloadCase:
     concurrency: int
     seed: int
     arrivals: tuple[Arrival, ...]
+    job_groups: tuple[str, ...]
+    group_counts: dict[str, int]
 
     @property
     def workload_id(self) -> str:
@@ -26,6 +29,7 @@ class RunPlan:
     mode: Literal["quick", "full"]
     cases: tuple[WorkloadCase, ...]
     policies: tuple[Policy, ...]
+    sampling: Sampling
 
     @property
     def evaluate_acceptance(self) -> bool:
@@ -34,18 +38,25 @@ class RunPlan:
     def workloads(self) -> list[dict]:
         return [{
             "workload_id": case.workload_id,
+            "workload_name": self.sampling.workload.name,
+            "workload_fingerprint": self.sampling.fingerprint,
+            "concurrency": case.concurrency, "seed": case.seed,
+            "group_counts": case.group_counts,
             "arrivals": [
-                {"job_id": arrival.job_id, "instance": arrival.trace.instance, "arrival_ns": arrival.at_ns}
-                for arrival in case.arrivals
+                {"job_id": arrival.job_id, "instance": arrival.trace.instance, "arrival_ns": arrival.at_ns,
+                 "group": group, "class_id": self.sampling.class_ids.get(arrival.trace.instance)}
+                for arrival, group in zip(case.arrivals, case.job_groups)
             ],
         } for case in self.cases]
 
     def manifest(self) -> dict:
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "mode": self.mode,
             "evaluate_acceptance": self.evaluate_acceptance,
             "scenario": "burst",
+            "sampling": self.sampling.summary(),
+            "group_counts_by_concurrency": {str(case.concurrency): case.group_counts for case in self.cases},
             "workers": self.config.execution.workers,
             "workloads": len(self.cases),
             "final_replays": len(self.cases) * len(self.policies),
@@ -57,24 +68,22 @@ class RunPlan:
         }
 
 
-def arrivals_for(
-    traces: tuple[Trace, ...], concurrency: int, seed: int,
-) -> tuple[Arrival, ...]:
-    return tuple(
-        Arrival(index + 1, traces[(index + seed) % len(traces)])
-        for index in range(concurrency)
-    )
-
-
-def build_plan(config: RunConfig | Experiment, traces: tuple[Trace, ...], quick: bool = False) -> RunPlan:
+def build_plan(
+    config: RunConfig | Experiment, traces: tuple[Trace, ...], quick: bool = False, *,
+    workload: WorkloadConfig, provenance: dict | None = None,
+) -> RunPlan:
     config = resolve_config(config)
     if not traces:
         raise ValueError("a run plan requires at least one trace")
+    sampling = resolve_sampling(workload, traces, provenance or {})
     experiment = config.experiment
     seeds = experiment.seeds[:1] if quick else experiment.seeds
-    cases = tuple(
-        WorkloadCase(concurrency, seed, arrivals_for(traces, concurrency, seed))
-        for concurrency in experiment.concurrency for seed in seeds
-    )
+    cases = []
+    for concurrency in experiment.concurrency:
+        counts = dict(zip((group.name for group in workload.groups), sampling.quotas(concurrency)))
+        for seed in seeds:
+            arrivals, groups = sampling.sample(concurrency, seed)
+            cases.append(WorkloadCase(concurrency, seed, arrivals, groups, counts))
     config = replace(config, execution=ExecutionConfig(min(config.execution.workers, len(cases))))
-    return RunPlan(config, "quick" if quick else "full", cases, policy_matrix(experiment.inference_splits))
+    return RunPlan(config, "quick" if quick else "full", tuple(cases),
+                   policy_matrix(experiment.inference_splits), sampling)

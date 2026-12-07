@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 Python 3.10 或更新版本。默认仿真和解析时延下界使用标准库。参数入口为 [experiment_config.py](experiment_config.py)，默认加载配置文件旁的 [trace/](trace/)。
+需要 Python 3.10 或更新版本。默认仿真和解析时延下界使用标准库。系统参数入口为 [experiment_config.py](experiment_config.py)，数据来源与采样配方独立保存在 [workloads/](workloads/)，样例使用仓库中的 [trace/](trace/)。
 运行单元测试
 ```bash
 python3 -m unittest discover -s tests -v
@@ -12,30 +12,80 @@ python3 -m unittest discover -s tests -v
 运行仿真
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
-python -m sim run --config experiment_config.py --out "$sim_run_dir" --quick
+python -m sim run --config experiment_config.py --workload workloads/balanced.py --out "$sim_run_dir" --quick
 ```
 
 仿真仅运行 `burst`：每个 workload 的所有任务在时刻 0 同时到达。每次运行指定一个新目录。完整运行覆盖 `concurrency` 与 `seeds` 的所有组合；加上 `--quick` 时只使用第一个 seed，并跳过完整矩阵验收。搜索预算保持配置值；需要更短的试跑时，在配置文件中降低 `oracle.rollouts`。每进入一个 workload 会打印进度，`status.json` 记录执行状态。
 
 ## 配置与运行计划
 
-`run` 只接受 `--config`、`--out` 和可选的 `--quick`。所有实验参数都在 Python 配置文件的 `CONFIG = RunConfig(...)` 中设置：
+`run` 必须指定 `--config`、`--workload`、`--out`，可选 `--quick` 与 `--dry-run`。系统参数放在 `CONFIG = RunConfig(...)` 中，workload 文件导出 `WORKLOAD = WorkloadConfig(...)`：
 
 | 配置分组 | 内容 |
 | --- | --- |
-| `experiment` | `Experiment`：轨迹来源、设备标定、并发度、seed 和固定分区比例 |
+| `experiment` | `Experiment`：设备标定、并发度、seed 和固定分区比例 |
 | `oracle` | `OracleConfig`：`rollouts=512`、`bound="analytic"`、`solve_s=20` |
 | `execution` | `ExecutionConfig`：`workers=None` 表示自动选择最多 8 个进程，并限制到实际 workload 数量；`workers=1` 为串行 |
 
-CLI 与 Python API 使用同一套默认值和校验。旧的 `CONFIG = Experiment(...)` 文件仍然可以加载，Oracle 和执行配置使用默认值。旧命令中的 `--offline-oracle` 已删除；`--oracle-rollouts`、`--oracle-bound`、`--oracle-solve-s` 分别迁入 `oracle` 的同名字段，`--oracle-workers` 迁入 `execution.workers`。
+CLI 与 Python API 使用同一套默认值和校验。仍支持 `CONFIG = Experiment(...)` 简写，Oracle 和执行配置使用默认值。旧配置必须把 `Experiment.sources` 移入独立 workload 文件；旧命令需要增加 `--workload`，原来的顺序轮转采样已删除。旧命令中的 `--offline-oracle` 已删除；`--oracle-rollouts`、`--oracle-bound`、`--oracle-solve-s` 分别迁入 `oracle` 的同名字段，`--oracle-workers` 迁入 `execution.workers`。
 
 开始搜索前会保存生效的 `config.json`、归一化的 `traces.json`、到达清单 `workloads.json` 和运行计划 `plan.json`。计划记录模式、`burst` 场景、实际进程数、workload 数、最终回放数和搜索回放上限。搜索失败时这些输入仍然保留。当前样例完整矩阵有 9 个 workload、90 次最终回放；quick 有 3 个 workload、30 次最终回放。
 
 ## 接入其他轨迹
 
-仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。默认样例来自 DeepSeek / OpenHands 的 `20261013_memory_heavy_resource_maxiter40` 批次，包含 Xarray、scikit-learn 和 Astropy。其前缀状态为 `missing_token_ids`。 [数据契约](trace/FORMAT.md)
+仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。当前数据集共 23 条 trace、4 个类别，包括普通 SWE、observation masking SWE、Terminal 和 OSWorld。等比例混合样例使用普通 SWE、Terminal、OSWorld；masking SWE 有独立配置。 [数据契约](trace/FORMAT.md)
 
-本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集。可用 `class_ids` 筛选类别并保留数据集顺序，或用 `trace_ids=("run-b", "run-a")` 明确选择和排序轨迹。两者同时指定时，轨迹必须属于所选类别。仿真输出的 `sources.json` 记录分类和共享前缀。
+本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。在 workload 文件中用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集；相对路径以该 workload 文件所在目录为基准。可用 `class_ids` 筛选类别并保留数据集顺序，或用 `trace_ids=("run-b", "run-a")` 明确选择和排序轨迹。两者同时指定时，轨迹必须属于所选类别。仿真输出的 `sources.json` 记录分类和共享前缀。
+
+## 混合 workload 配置与批量实验
+
+[workloads/balanced.py](workloads/balanced.py) 给出三类等比例配置。`sources` 定义可选 trace 的全集；`groups` 用名称、权重与筛选条件定义互不重叠的候选池：
+
+```python
+from pathlib import Path
+from sim.config import Sources, TraceGroup, WorkloadConfig
+
+WORKLOAD = WorkloadConfig(
+    name="swe-terminal",
+    sources=Sources(dataset=Path("../trace")),
+    groups=(
+        TraceGroup("swe", 3, match={
+            "tool_environment_id": "swe-bench-arm64",
+            "agent_harness_id": "openhands-sdk-43376f1-maxiter40",
+        }),
+        TraceGroup("terminal", 1, match={"tool_environment_id": "terminal-bench-arm64"}),
+    ),
+    replacement=True,
+)
+```
+
+每个组还可用 `class_ids`、`trace_ids` 筛选，与 `match` 取交集。`match` 支持 `tool_environment_id`、`agent_harness_id`、`model` 的精确匹配。分组不设置筛选条件时使用整个来源池。候选顺序沿用 `Sources` 的加载顺序；未知 ID、空池和组间 trace 重叠均报错，包括权重为零的组。权重必须有限、非负且至少一项为正。
+
+比例通过最大余数法转为任务数量，同余数按分组配置顺序分配。`balanced` 在并发度 4/6/8 下分别分配 2/1/1、2/2/2、3/3/2；小并发时部分组可能为零。各 seed 使用相同组成，组内均匀随机抽样后再打乱任务顺序。默认放回，适合超出 trace 数量的并发实验；`replacement=False` 时每条 trace 在单个 workload 中最多出现一次，配额超出候选池大小即报错。
+
+采样版本、seed、并发度及分组名称决定随机流，不受 workers、quick/full 或执行顺序影响。不同并发度独立采样，不保证低并发任务是高并发任务的子集。所有策略共用同一份采样结果。
+
+先生成计划检查实际配额及任务清单：
+
+```bash
+python -m sim run --config experiment_config.py \
+  --workload workloads/balanced.py --out results/balanced-preview --dry-run
+```
+
+预览写出 `config.json`、`sources.json`、`traces.json`、`workloads.json`、`plan.json`，`status.json` 为 `planned`，不执行仿真或 Oracle，无需安装 CP-SAT。正式运行使用新的输出目录并去掉 `--dry-run`。`--quick` 仍只保留第一个 seed，不缩减 Oracle 搜索预算。
+
+六份样例为 `swe.py`、`swe_masking.py`、`terminal.py`、`osworld.py`、`balanced.py`、`swe_heavy.py`，最后一份使用 3:1:1 比例。可以复用系统配置逐份运行：
+
+```bash
+batch_dir="results/mixed-$(date +%Y%m%d-%H%M%S)"
+for workload in workloads/*.py; do
+  name="$(basename "$workload" .py)"
+  python -m sim run --config experiment_config.py \
+    --workload "$workload" --out "$batch_dir/$name" --quick || exit "$?"
+done
+```
+
+`sources.json` 保存两份配置文件的 SHA-256、输入文件哈希和候选池；计划保存归一化权重、实际配额、采样版本与逐任务来源。配方指纹由有效采样配置、候选数据和输入哈希计算，不含配方显示名、路径、seed、并发度或系统参数；等比例缩放权重不会改变指纹。跨目录绘图可合并同指纹的多次采样，调用方仍需选用相同的系统配置。
 
 ## 数据与内存账本
 
@@ -50,14 +100,14 @@ CLI 与 Python API 使用同一套默认值和校验。旧的 `CONFIG = Experime
 `sim run` 默认运行两个全轨迹 oracle 变体。可以在 `experiment_config.py` 中将 Oracle 配置改为 `oracle=OracleConfig(rollouts=128)`，再运行较小搜索预算的 quick 实验：
 
 ```bash
-python -m sim run --config experiment_config.py --out results/offline-oracle-quick \
+python -m sim run --config experiment_config.py --workload workloads/balanced.py --out results/offline-oracle-quick \
   --quick
 ```
 
 要计算 CP-SAT 下界，先在项目专用 Python 环境安装 `requirements-oracle.txt`，再将配置改为 `oracle=OracleConfig(bound="cp-sat")`，运行完整矩阵：
 
 ```bash
-python -m sim run --config experiment_config.py --out results/offline-oracle-full
+python -m sim run --config experiment_config.py --workload workloads/balanced.py --out results/offline-oracle-full
 ```
 
 每个 workload 运行两类同预算基线、两个全轨迹 oracle 变体和一个宽预算诊断组。
@@ -135,14 +185,14 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/offline-oracle-quick-latency"
 ```
 
-每个场景按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、并发度和策略下的每次 trace 重放等权计入均值。
+每个场景与 workload 指纹单独生成面板，再按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、配方指纹、并发度和策略下的每次 trace 重放等权计入均值；不同配方不会合并，旧结果进入独立的旧格式分组。
 
 ## 扩展实现
 
 | 模块 | 职责 |
 | --- | --- |
 | `sim/config.py` | 配置类型、默认值、兼容加载与校验 |
-| `sim/plan.py` | `WorkloadCase`、`RunPlan` 和时刻 0 同时到达的 burst 工作负载生成 |
+| `sim/plan.py`、`sim/sampling.py` | 分组解析、最大余数配额、可复现随机采样及 burst 运行计划 |
 | `sim/policies.py` | 策略行为、说明、默认矩阵及 `ComparisonSpec` 比较关系 |
 | `sim/experiment.py` | 调度 workload 搜索、`execute_case()` 回放和报告汇总 |
 | `sim/metrics.py`、`sim/results.py` | 指标计算与结果写入 |
@@ -150,6 +200,6 @@ python -m sim plot-latency --run "results/offline-oracle-quick" --out "results/o
 
 运行计划直接展开并发度与 seed，不再维护多场景抽象或场景专用配置。新增策略时集中维护 `PolicySpec` 和相应控制逻辑；比较关系由 `ComparisonSpec` 显式指定，只汇总输入中具备所需策略的 workload。
 
-引擎不再隐式发起 Oracle 搜索。Python 调用方可以显式使用 `search_variant(..., budget=...)` 搜索并回放，或者用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False)`；原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
+引擎不再隐式发起 Oracle 搜索。Python 调用方可以显式使用 `search_variant(..., budget=...)` 搜索并回放，或者用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False, *, workload, workload_file=None, dry_run=False)`；原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
 
-`config.json` 的 `schema_version` 为 3，分别保存 `oracle` 和 `execution`，取代原来的 `offline_oracle` 字段。`plan.json` 的 `schema_version` 为 2，用单个 `scenario="burst"` 记录场景；CSV 和事件日志的字段与计量口径保持兼容。自定义配置中的其他场景专用字段需要删除，`Experiment` 只保留 `sources`、`profile`、`concurrency`、`inference_splits` 和 `seeds`。
+`config.json` 的 `schema_version` 为 4，保存系统配置与独立 `workload`。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 增加 `workload_name`、`workload_fingerprint`，Agent 行增加 `group`、`class_id`；计量口径不变。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。

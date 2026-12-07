@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
-from .config import Experiment, GIB, RunConfig, resolve_config
+from .config import Experiment, GIB, RunConfig, WorkloadConfig, resolve_config
 from .engine import Simulator
 from .metrics import measure_run
 from .offline_experiment import Prepared, acceptance, comparison_rows, prepare, write_offline_report
@@ -36,6 +36,8 @@ def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: 
         emit = writer.logger(case_id)
         context = {
             "case_id": case_id, "workload_id": case.workload_id, "scenario": "burst",
+            "workload_name": plan.sampling.workload.name,
+            "workload_fingerprint": plan.sampling.fingerprint,
             "concurrency": case.concurrency, "seed": case.seed, "policy": policy.name,
             "inference_percent": policy.inference_percent,
             "dynamic_budget_bytes": profile.capacity,
@@ -63,6 +65,10 @@ def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: 
         else:
             simulation = Simulator(profile, policy, arrivals, emit, measure_memory=True).run()
         run, participants = measure_run(context, simulation)
+        groups = {arrival.job_id: group for arrival, group in zip(arrivals, case.job_groups)}
+        for participant in participants:
+            participant.update(group=groups[participant["job_id"]],
+                               class_id=plan.sampling.class_ids.get(participant["instance"]))
         bound = prepared.bound if policy.spec.enforce_capacity else None
         run.update(
             oracle_rollouts=evaluations,
@@ -110,12 +116,12 @@ def execute(plan: RunPlan, writer: ResultWriter) -> tuple[list[dict], list[dict]
 
 def run_experiment(
     config: RunConfig | Experiment, config_file: Path, out: Path, quick: bool = False,
+    *, workload: WorkloadConfig, workload_file: Path | None = None, dry_run: bool = False,
 ) -> None:
     config = resolve_config(config)
-    if config.oracle.bound == "cp-sat":
-        require_cp_sat()
-    traces, trace_provenance = load_traces(config.experiment.sources)
-    plan = build_plan(config, traces, quick)
+    workload.validate()
+    traces, trace_provenance = load_traces(workload.sources)
+    plan = build_plan(config, traces, quick, workload=workload, provenance=trace_provenance)
     out.mkdir(parents=True, exist_ok=False)
     writer = ResultWriter(out)
     try:
@@ -123,15 +129,23 @@ def run_experiment(
         writer.json("sources.json", {
             **trace_provenance,
             "config_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
+            "workload_sha256": hashlib.sha256(workload_file.read_bytes()).hexdigest() if workload_file else None,
+            "sampling": plan.sampling.summary(),
         })
         writer.json("config.json", {
-            "schema_version": 3, **asdict(plan.config), "quick": quick,
+            "schema_version": 4, **asdict(plan.config), "quick": quick,
+            "workload": asdict(workload), "dry_run": dry_run,
             "policies": {name: asdict(spec) for name, spec in POLICY_SPECS.items()},
             "profiles_by_scenario": {"burst": asdict(plan.config.experiment.profile)},
         })
         writer.json("traces.json", [asdict(trace) for trace in traces])
         writer.json("workloads.json", plan.workloads())
         writer.json("plan.json", plan.manifest())
+        if dry_run:
+            writer.json("status.json", {"status": "planned", "workloads": len(plan.cases)})
+            return
+        if config.oracle.bound == "cp-sat":
+            require_cp_sat()
         runs, jobs = execute(plan, writer)
         writer.csv("runs.csv", runs)
         writer.csv("agents.csv", jobs)

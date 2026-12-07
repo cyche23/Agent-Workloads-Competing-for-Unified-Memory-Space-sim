@@ -40,3 +40,21 @@ class TraceLatencyTests(unittest.TestCase):
                     (4, "shared"): TraceLatency(8, 1, 1),
                 },
             })
+
+    def test_different_recipes_are_separate_and_same_recipe_samples_merge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runs = []
+            for index, (fingerprint, value) in enumerate((("aaa", 2), ("aaa", 6), ("bbb", 100), ("", 9))):
+                run = Path(directory) / str(index)
+                run.mkdir()
+                runs.append(run)
+                with (run / "agents.csv").open("w", newline="") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(("scenario", "concurrency", "case_id", "outcome", "e2e_s",
+                                     "workload_name", "workload_fingerprint"))
+                    writer.writerow(("burst", 2, "burst/n2/seed0/shared", "completed", value,
+                                     "same-display-name", fingerprint))
+            panels = read_latencies(runs)
+            self.assertEqual(panels["burst / same-display-name [aaa]"][(2, "shared")], TraceLatency(4, 2, 2))
+            self.assertEqual(panels["burst / same-display-name [bbb]"][(2, "shared")], TraceLatency(100, 1, 1))
+            self.assertEqual(panels["burst"][(2, "shared")], TraceLatency(9, 1, 1))

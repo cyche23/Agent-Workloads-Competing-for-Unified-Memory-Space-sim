@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from .config import load_config
+from .config import load_config, load_workload
 from .experiment import run_experiment
 from .latency_plot import plot_latency
 from .memory_plot import plot_memory
@@ -12,7 +12,9 @@ def main() -> None:
     subcommands = parser.add_subparsers(dest="command", required=True)
     run = subcommands.add_parser("run", help="run the matched experiment matrix")
     run.add_argument("--config", type=Path, required=True, help="Python script exposing CONFIG")
+    run.add_argument("--workload", type=Path, required=True, help="Python script exposing WORKLOAD")
     run.add_argument("--out", type=Path, required=True, help="new run directory")
+    run.add_argument("--dry-run", action="store_true", help="save sampled inputs and plan without simulation")
     run.add_argument(
         "--quick", action="store_true", help="run burst with the first seed only and skip full-matrix acceptance",
     )
@@ -33,7 +35,8 @@ def main() -> None:
         if args.command == "plot-latency":
             plot_latency(args.run, args.out)
             return
-        run_experiment(load_config(args.config), args.config, args.out, args.quick)
+        run_experiment(load_config(args.config), args.config, args.out, args.quick,
+                       workload=load_workload(args.workload), workload_file=args.workload, dry_run=args.dry_run)
     except (OSError, ValueError) as error:
         parser.exit(2, f"sim: {error}\n")
 

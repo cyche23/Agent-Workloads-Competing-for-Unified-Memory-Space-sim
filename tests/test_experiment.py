@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sim.config import (
-    ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, load_config, resolve_config,
+    ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, load_config, load_workload, resolve_config,
 )
 from sim.experiment import execute, run_experiment
-from sim.plan import build_plan
+from sim.plan import build_plan as _build_plan
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
 
@@ -27,12 +27,22 @@ def experiment() -> Experiment:
         tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
     )
     return Experiment(
-        Sources(ROOT / "trace"), profile, concurrency=(2,), inference_splits=(50, 75), seeds=(0, 1),
+        profile, concurrency=(2,), inference_splits=(50, 75), seeds=(0, 1),
     )
 
 
 def traces() -> tuple[Trace, ...]:
     return (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
+
+
+def workload() -> WorkloadConfig:
+    return WorkloadConfig("fixture", Sources(ROOT / "trace"),
+                          (TraceGroup("short", 1, trace_ids=("short",)),
+                           TraceGroup("long", 1, trace_ids=("long",))), replacement=True)
+
+
+def build_plan(config, inputs, quick=False):
+    return _build_plan(config, inputs, quick, workload=workload())
 
 
 class ExperimentTests(unittest.TestCase):
@@ -50,7 +60,7 @@ class ExperimentTests(unittest.TestCase):
             path.write_text("from experiment_config import CONFIG as NEW\nCONFIG = NEW.experiment\n")
             config = load_config(path)
         self.assertIsInstance(config, RunConfig)
-        self.assertEqual(config.experiment.sources.dataset, ROOT / "trace")
+        self.assertFalse(hasattr(config.experiment, "sources"))
         explicit = RunConfig(experiment(), execution=ExecutionConfig(2))
         self.assertEqual(resolve_config(explicit).execution.workers, 2)
 
@@ -94,8 +104,8 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(full.workloads(), build_plan(config, traces()).workloads())
         for case in full.cases:
             self.assertTrue(all(arrival.at_ns == 0 for arrival in case.arrivals))
-            self.assertEqual([arrival.trace.instance for arrival in case.arrivals],
-                             [traces()[(index + case.seed) % 2].instance for index in range(case.concurrency)])
+            self.assertEqual(len(case.arrivals), case.concurrency)
+            self.assertEqual(sum(case.group_counts.values()), case.concurrency)
 
     def test_plan_rejects_empty_inputs_and_invalid_profiles(self):
         with self.assertRaisesRegex(ValueError, "at least one trace"):
@@ -128,7 +138,7 @@ class ExperimentTests(unittest.TestCase):
             with patch("sim.experiment.load_traces", return_value=(traces(), {})), \
                     patch("sim.experiment.prepare", side_effect=RuntimeError("search failed")):
                 with self.assertRaisesRegex(RuntimeError, "search failed"):
-                    run_experiment(config, source, out, quick=True)
+                    run_experiment(config, source, out, quick=True, workload=workload())
             saved = json.loads((out / "config.json").read_text())
             self.assertEqual(saved["execution"]["workers"], 1)
             self.assertEqual(saved["oracle"]["rollouts"], 16)
@@ -145,7 +155,7 @@ class ExperimentTests(unittest.TestCase):
             sentinel.write_text("keep")
             with patch("sim.experiment.load_traces", return_value=(traces(), {})):
                 with self.assertRaises(FileExistsError):
-                    run_experiment(experiment(), out / "config.py", out, quick=True)
+                    run_experiment(experiment(), out / "config.py", out, quick=True, workload=workload())
             self.assertEqual(sentinel.read_text(), "keep")
             self.assertFalse((out / "status.json").exists())
 
@@ -163,7 +173,7 @@ class ExperimentTests(unittest.TestCase):
             )
             out = root / "run"
             completed = subprocess.run(
-                [sys.executable, "-m", "sim", "run", "--config", str(source), "--out", str(out), "--quick"],
+                [sys.executable, "-m", "sim", "run", "--config", str(source), "--out", str(out), "--workload", str(ROOT / "workloads/swe.py"), "--quick"],
                 cwd=ROOT, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -172,11 +182,11 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(status["cases"], 10)
             self.assertEqual(status["acceptance"], "not_evaluated")
             config = json.loads((out / "config.json").read_text())
-            self.assertEqual(config["schema_version"], 3)
+            self.assertEqual(config["schema_version"], 4)
             self.assertEqual(set(config["profiles_by_scenario"]), {"burst"})
             self.assertEqual(config["oracle"]["rollouts"], 1)
             plan = json.loads((out / "plan.json").read_text())
-            self.assertEqual(plan["schema_version"], 2)
+            self.assertEqual(plan["schema_version"], 3)
             self.assertEqual(plan["scenario"], "burst")
             self.assertEqual(plan["final_replays"], 10)
             self.assertEqual(plan["workers"], min(2, config["execution"]["workers"]))
@@ -194,7 +204,7 @@ class ExperimentTests(unittest.TestCase):
     def test_removed_oracle_flags_report_a_usage_error(self):
         completed = subprocess.run(
             [sys.executable, "-m", "sim", "run", "--config", "experiment_config.py", "--out", "unused",
-             "--oracle-rollouts", "1"], cwd=ROOT, capture_output=True, text=True, timeout=10,
+             "--workload", "workloads/swe.py", "--oracle-rollouts", "1"], cwd=ROOT, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(completed.returncode, 2)
         self.assertIn("unrecognized arguments", completed.stderr)

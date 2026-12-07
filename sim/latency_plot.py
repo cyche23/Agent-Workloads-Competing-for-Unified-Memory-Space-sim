@@ -16,6 +16,7 @@ class TraceLatency:
 
 def read_latencies(runs: list[Path]) -> dict[str, dict[tuple[int, str], TraceLatency]]:
     samples = defaultdict(lambda: defaultdict(list))
+    labels = {}
     for run in runs:
         path = run / "agents.csv"
         with path.open(newline="", encoding="utf-8") as stream:
@@ -28,12 +29,17 @@ def read_latencies(runs: list[Path]) -> dict[str, dict[tuple[int, str], TraceLat
                 strategy = row["case_id"].rsplit("/", 1)[-1]
                 key = (int(row["concurrency"]), strategy)
                 latency = float(row["e2e_s"]) if row["outcome"] == "completed" else None
-                samples[row["scenario"]][key].append(latency)
+                fingerprint = row.get("workload_fingerprint") or "legacy"
+                panel = (row["scenario"], fingerprint)
+                labels.setdefault(panel, row.get("workload_name") or "legacy")
+                samples[panel][key].append(latency)
             if row is None:
                 raise ValueError(f"{path}: no trace replays to plot")
 
     panels = {}
-    for scenario, groups in samples.items():
+    for (scenario, fingerprint), groups in samples.items():
+        if fingerprint != "legacy":
+            scenario = f"{scenario} / {labels[scenario, fingerprint]} [{fingerprint}]"
         panels[scenario] = {}
         for key, values in groups.items():
             completed = [value for value in values if value is not None]
@@ -84,7 +90,10 @@ def latency_figure(panels: dict[str, dict[tuple[int, str], TraceLatency]], *,
                     axis.annotate(annotation, (x, mean or 0), xytext=(0, 3), textcoords="offset points",
                                   ha="center", va="bottom", fontsize=8,
                                   rotation=90 if rotate_labels else 0)
-        axis.set_title(label)
+        title_parts = label.rsplit(" [", 1)
+        display_label = (f"{title_parts[0]} [{title_parts[1][:12]}]"
+                         if len(title_parts) == 2 and len(title_parts[1]) == 65 else label)
+        axis.set_title(display_label)
         axis.set_xticks(range(len(levels)), levels)
         axis.set_xlim(-0.5, len(levels) - 0.5)
         maximum = max(latency.mean_s or 0 for latency in groups.values())

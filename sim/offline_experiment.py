@@ -40,9 +40,10 @@ def comparison_rows(runs: list[dict], comparisons: tuple[ComparisonSpec, ...] = 
     fixed = defaultdict(lambda: defaultdict(list))
     for run in runs:
         name, split = run["policy"], run["inference_percent"]
-        grouped.setdefault(run["workload_id"], {})[name, split] = run
+        identity = run.get("workload_fingerprint", "legacy")
+        grouped.setdefault((identity, run["workload_id"]), {})[name, split] = run
         if name == "fixed":
-            fixed[run["scenario"], run["concurrency"]][split].append(run)
+            fixed[identity, run["scenario"], run["concurrency"]][split].append(run)
     best = {key: best_fixed_split(splits) for key, splits in fixed.items()}
     rows = []
     for cases in grouped.values():
@@ -51,7 +52,8 @@ def comparison_rows(runs: list[dict], comparisons: tuple[ComparisonSpec, ...] = 
             ablation = cases.get((spec.ablation, None))
             if oracle is None or ablation is None:
                 continue
-            split = best.get((oracle["scenario"], oracle["concurrency"])) if spec.baseline == "fixed" else None
+            split = best.get((oracle.get("workload_fingerprint", "legacy"), oracle["scenario"],
+                              oracle["concurrency"])) if spec.baseline == "fixed" else None
             baseline = cases.get((spec.baseline, split))
             if baseline is not None:
                 rows.append(compare(baseline, ablation, oracle))
@@ -72,6 +74,8 @@ def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
     else:
         outcome = "win" if saved > 0 else "loss"
     return {
+        "workload_name": oracle.get("workload_name", "legacy"),
+        "workload_fingerprint": oracle.get("workload_fingerprint", "legacy"),
         **{key: oracle[key] for key in ("workload_id", "scenario", "concurrency", "seed", "submitted")},
         "baseline_policy": baseline["policy"],
         "baseline_inference_percent": baseline["inference_percent"],
@@ -151,6 +155,8 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
         f"每个 oracle 变体的回放预算为 {options.rollouts}，下界方法为 `{options.bound}`。",
         "",
     ]
+    for name, fingerprint in dict.fromkeys((row["workload_name"], row["workload_fingerprint"]) for row in rows):
+        lines.extend([f"Workload 配方：`{name}`；指纹：`{fingerprint}`。", ""])
     for name, summary in summaries.items():
         verdict = {"passed": "通过", "failed": "失败", "not_evaluated": "未验收"}[summary["acceptance"]]
         lines.extend([

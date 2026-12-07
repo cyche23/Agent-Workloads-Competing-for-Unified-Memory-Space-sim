@@ -1,14 +1,9 @@
 """Editable inputs for the agent trace replay experiment."""
 
-from pathlib import Path
-
-from sim.config import ExecutionConfig, Experiment, OracleConfig, Profile, RunConfig, Sources
-
-TRACE_ROOT = Path(__file__).resolve().parent / "trace"
+from sim.config import ExecutionConfig, Experiment, OracleConfig, Profile, RunConfig
 
 CONFIG = RunConfig(
     experiment=Experiment(
-        sources=Sources(dataset=TRACE_ROOT),
         profile=Profile(
             dram_gib=32,
             static_gib=16,  # 按照1.7B模型运行在32GB设备上考虑

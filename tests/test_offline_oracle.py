@@ -6,7 +6,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, ticks
+from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.experiment import execute
 from sim.offline_experiment import acceptance, comparison_rows, prepare
@@ -42,17 +42,18 @@ class OfflineOracleTests(unittest.TestCase):
     def test_offline_comparisons_select_fixed_split_and_track_incomplete_baselines(self):
         traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
         config = Experiment(
-            Sources(Path("trace")), profile(4), concurrency=(2,), inference_splits=(50, 75), seeds=(0,),
+            profile(4), concurrency=(2,), inference_splits=(50, 75), seeds=(0,),
         )
+        workload = WorkloadConfig("fixture", Sources(Path("trace")), (TraceGroup("all", 1),), replacement=False)
         with TemporaryDirectory() as directory:
             out = Path(directory)
-            plan = build_plan(RunConfig(config, execution=ExecutionConfig(workers=1)), traces)
+            plan = build_plan(RunConfig(config, execution=ExecutionConfig(workers=1)), traces, workload=workload)
             runs, _ = execute(plan, ResultWriter(out))
             schedules = json.loads((out / "oracle_schedules.json").read_text(encoding="utf-8"))
             tight_out = out / "tight"
             tight_out.mkdir()
             tight_plan = build_plan(RunConfig(replace(config, profile=profile(3)),
-                                             execution=ExecutionConfig(workers=1)), traces)
+                                             execution=ExecutionConfig(workers=1)), traces, workload=workload)
             tight_runs, _ = execute(tight_plan, ResultWriter(tight_out))
         self.assertEqual({row["policy"] for row in runs}, {
             "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline", "relaxed",
@@ -61,6 +62,16 @@ class OfflineOracleTests(unittest.TestCase):
             row["case_id"] for row in runs if row["oracle_rollouts"] > 0
         })
         rows = comparison_rows(runs)
+        other = [{**row, "workload_name": "other", "workload_fingerprint": "other"} for row in runs]
+        for row in other:
+            if row["policy"] == "fixed":
+                row["completed"] = 2
+                row["goodput_per_min"] = 1000 if row["inference_percent"] == 50 else 0
+        combined = comparison_rows(runs + other)
+        self.assertEqual(len(combined), 4)
+        self.assertEqual({row["workload_fingerprint"]: row["baseline_inference_percent"]
+                          for row in combined if row["baseline_policy"] == "fixed"},
+                         {runs[0]["workload_fingerprint"]: 75, "other": 50})
         burst = {row["baseline_policy"]: row for row in rows if row["scenario"] == "burst"}
         self.assertEqual(burst["fixed"]["baseline_inference_percent"], 75)
         self.assertEqual(burst["fixed"]["baseline_completed"], 2)
