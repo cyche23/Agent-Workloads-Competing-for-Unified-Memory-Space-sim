@@ -10,9 +10,10 @@ from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, 
 from sim.engine import Arrival, Policy, Simulator
 from sim.experiment import execute
 from sim.offline_experiment import acceptance, comparison_rows, prepare
-from sim.offline_oracle import completion_signature, replay_selected, search_variant, total_flow_ns
+from sim.offline_oracle import completion_signature, forecasts, replay_selected, rollout, search_variant, total_flow_ns
 from sim.oracle_bound import lower_bound
 from sim.plan import build_plan
+from sim.policies import OFFLINE_ORACLE
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
 
@@ -32,12 +33,11 @@ class OfflineOracleTests(unittest.TestCase):
         arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(0, 1),))) for job_id in (4, 2, 1, 3))
         device = profile(4)
         shared = Simulator(device, Policy("shared"), arrivals).run()
-        for policy in ("oracle_offline_no_prefetch", "oracle_offline"):
-            logged = []
-            candidate = search_variant(device, arrivals, Policy(policy), budget=1, log=logged.append)
-            admits = [(row["job_id"], row["at_ns"]) for row in logged if row["event"] == "program_admit"]
-            self.assertEqual(admits, [(job_id, 0) for job_id in (1, 2, 3, 4)])
-            self.assertEqual(completion_signature(candidate.result), completion_signature(shared))
+        logged = []
+        candidate = search_variant(device, arrivals, Policy(OFFLINE_ORACLE), budget=1, log=logged.append)
+        admits = [(row["job_id"], row["at_ns"]) for row in logged if row["event"] == "program_admit"]
+        self.assertEqual(admits, [(job_id, 0) for job_id in (1, 2, 3, 4)])
+        self.assertEqual(completion_signature(candidate.result), completion_signature(shared))
 
     def test_offline_comparisons_select_fixed_split_and_track_incomplete_baselines(self):
         traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
@@ -56,12 +56,16 @@ class OfflineOracleTests(unittest.TestCase):
                                              execution=ExecutionConfig(workers=1)), traces, workload=workload)
             tight_runs, _ = execute(tight_plan, ResultWriter(tight_out))
         self.assertEqual({row["policy"] for row in runs}, {
-            "fixed", "shared", "oracle_offline_no_prefetch", "oracle_offline", "relaxed",
+            "fixed", "shared", "oracle_offline_no_prefetch", "relaxed",
         })
+        self.assertEqual(len(schedules), 1)
+        self.assertTrue(schedules[0]["case_id"].endswith("/oracle_offline_no_prefetch"))
         self.assertEqual({schedule["case_id"] for schedule in schedules}, {
             row["case_id"] for row in runs if row["oracle_rollouts"] > 0
         })
         rows = comparison_rows(runs)
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(any("prefetch" in key for row in rows for key in row))
         other = [{**row, "workload_name": "other", "workload_fingerprint": "other"} for row in runs]
         for row in other:
             if row["policy"] == "fixed":
@@ -87,62 +91,35 @@ class OfflineOracleTests(unittest.TestCase):
         subset = comparison_rows([row for row in runs if row["policy"] != "fixed"])
         self.assertEqual(subset, shared)
 
-    def test_search_prefetches_reusable_kv_during_tool_window(self):
-        trace = Trace("kv", (Round(9, 1, tool_ns=ticks(3)), Round(9, 1, prefix=9)), tool_peak=4)
-        device = profile(13, prefill_tps=(10,))
-        arrivals = (Arrival(1, trace),)
-        baseline = Simulator(device, Policy("shared"), arrivals).run()
+    def test_oracle_replays_partial_eviction_of_its_chosen_victim(self):
+        oldest = Trace("oldest", (Round(6, 0, tool_ns=ticks(30)), Round(6, 0, prefix=6)))
+        alternative = Trace("alternative", (Round(8, 0, tool_ns=ticks(30)), Round(8, 0)))
+        newcomer = Trace("newcomer", (Round(4, 0),))
+        arrivals = (Arrival(1, oldest), Arrival(2, alternative), Arrival(3, newcomer, ticks(15)))
+        device = profile(16)
+        policy = Policy(OFFLINE_ORACLE)
+        candidate, _ = search_variant(device, arrivals, policy, budget=1, replay=False)
+        schedule = next(
+            neighbor for neighbor in candidate.neighbors
+            if neighbor.edits[-1].action.kind == "reclaim"
+            and neighbor.edits[-1].action.victims == ((2, "kv"),)
+        )
         events = []
-        oracle = search_variant(device, arrivals, Policy("oracle_offline"), budget=32, log=events.append).result
-        self.assertEqual(total_flow_ns(baseline) - total_flow_ns(oracle), ticks(0.9))
-        self.assertEqual(oracle.counters["kv_prefetch_hits"], 1)
-        self.assertEqual(oracle.counters["kv_prefetch_tokens"], 9)
-        self.assertEqual(oracle.jobs[0].counts["reprefill_tokens"], 0)
-        self.assertEqual(oracle.jobs[0].counts["reused_prompt_tokens"], 9)
-        self.assertLessEqual(oracle.peaks["charged_bytes"], device.capacity)
-        started = next(row for row in events if row["event"] == "prefetch_start")
-        self.assertEqual(started["kv_reserved_bytes"], 9)
-        self.assertEqual(started["tool_resident_bytes"], 4)
-        sim = Simulator(device, Policy("oracle_offline"), arrivals)
+        result, controller = rollout(
+            device, arrivals, policy, forecasts(device, arrivals), schedule, collect=False, log=events.append,
+        )
+        self.assertEqual(controller.applied, 1)
+        finish, = [row for row in events if row["event"] == "evict_finish"]
+        self.assertEqual((finish["job_id"], finish["released_bytes"], finish["kv_resident_bytes"]), (2, 2, 12))
+        self.assertLessEqual(result.peaks["charged_bytes"], device.capacity)
+        self.assertTrue(all(job.outcome == "completed" for job in result.jobs))
+
+        sim = Simulator(device, policy, arrivals)
         with self.assertRaisesRegex(ValueError, "explicit admission controller"):
             sim.run()
-        candidate, _ = search_variant(device, arrivals, sim.policy, budget=32, replay=False)
         direct = replay_selected(sim, candidate)
         self.assertIs(direct.jobs[0], sim.jobs[0])
-        self.assertEqual(completion_signature(direct), completion_signature(oracle))
-
-    def test_tool_waits_for_inflight_prefetch_on_shared_disk(self):
-        trace = Trace("tool", (Round(0, 1, tool_ns=ticks(1)), Round(0, 1, tool_ns=ticks(1))),
-                      tool_resident=2, tool_peak=4)
-        device = profile(8, tool_read_s=2, tool_write_s=0.2, tool_restore_s=0.4)
-        events = []
-        sim = Simulator(device, Policy("oracle_offline"), (Arrival(1, trace),), events.append)
-        job = sim.jobs[0]
-        prefetched = False
-
-        def admit():
-            nonlocal prefetched
-            sim.admit()
-            slot = job.slots["tool"]
-            if job.turn == 1 and job.phase == "gpu_wait" and slot.state == "idle":
-                sim.start_eviction(job, "tool")
-            if job.turn == 1 and job.phase == "decode" and slot.state == "evicted" and not prefetched:
-                sim.prefetch_tool(job, job.turn)
-                prefetched = True
-
-        result = sim.run(admission=admit)
-        self.assertEqual(result.jobs[0].outcome, "completed")
-        self.assertEqual(result.counters["tool_prefetch_hits"], 1)
-        self.assertEqual(job.counts["tool_restores"], 0)
-        io = [(row["direction"], row["start_ns"], row["end_ns"])
-              for row in events if row["event"] == "checkpoint_io_enqueue"]
-        self.assertEqual(len(io), 2)
-        self.assertEqual((io[0][0], io[1][0]), ("write", "read"))
-        self.assertLessEqual(io[0][2], io[1][1])
-        second_tool = next(row for row in events if row["event"] == "tool_start" and row["turn"] == 2)
-        prefetch_finish = next(row for row in events if row["event"] == "prefetch_finish")
-        self.assertEqual(second_tool["at_ns"], prefetch_finish["at_ns"])
-        self.assertTrue(any(row.get("reason") == "own_prefetch" for row in events))
+        self.assertEqual(completion_signature(direct), candidate.signature)
 
     def test_impossible_workload_has_no_complete_flow(self):
         arrivals = tuple(Arrival(job_id, Trace(str(job_id), (Round(2, 0),))) for job_id in range(1, 6))
@@ -156,7 +133,7 @@ class OfflineOracleTests(unittest.TestCase):
         device = profile(4)
         exact = []
         for order in itertools.permutations(arrivals):
-            sim = Simulator(device, Policy("oracle_offline_no_prefetch"), arrivals)
+            sim = Simulator(device, Policy(OFFLINE_ORACLE), arrivals)
 
             def admit():
                 if not sim.active_programs and sim.program_queue:
@@ -168,7 +145,7 @@ class OfflineOracleTests(unittest.TestCase):
         minimum = min(exact)
         method = "cp-sat" if find_spec("ortools") else "analytic"
         bound = lower_bound(device, arrivals, minimum, method=method, solve_s=2)
-        full = search_variant(device, arrivals, Policy("oracle_offline"), budget=32).result
+        full = search_variant(device, arrivals, Policy(OFFLINE_ORACLE), budget=32).result
         self.assertEqual(minimum, ticks(11))
         self.assertEqual(bound.lower_ns, minimum)
         self.assertLessEqual(minimum, total_flow_ns(full))
@@ -178,7 +155,7 @@ class OfflineOracleTests(unittest.TestCase):
         arrivals = tuple(Arrival(i, Trace(str(i), (Round(1, 0, tool_ns=ticks(2)),), tool_peak=5))
                          for i in (1, 2))
         device = profile(5, kv_bytes_per_token=5)
-        result = search_variant(device, arrivals, Policy("oracle_offline"), budget=16).result
+        result = search_variant(device, arrivals, Policy(OFFLINE_ORACLE), budget=16).result
         upper = total_flow_ns(result)
         self.assertEqual(upper, ticks(9))
         bound = lower_bound(device, arrivals, upper, method="cp-sat", solve_s=2)

@@ -5,9 +5,7 @@ from dataclasses import dataclass
 from math import ceil
 
 from .config import DEFAULT_ROLLOUTS, Profile, TICKS_PER_SECOND, ticks
-from .engine import (
-    BUSY_SLOTS, SIDES, Arrival, Job, Request, RunResult, Simulator,
-)
+from .engine import SIDES, Arrival, Job, Request, RunResult, Simulator
 from .policies import OFFLINE_POLICIES, Policy, Side
 from .report import total_flow_ns
 
@@ -22,7 +20,6 @@ class Action:
     turn: int
     side: str = ""
     victims: tuple[tuple[int, Side], ...] = ()
-    tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -87,13 +84,11 @@ class Controller:
         self.schedule = schedule
         self.future = future
         self.collect = collect
-        self.prefetch = sim.policy.spec.prefetch
         self.jobs = {job.id: job for job in sim.jobs}
         self.applied = 0
         self.program_delay_at = self.request_delay_at = -1
         self.visited: dict[str, int] = {}
         self.alternatives: dict[str, dict[tuple, tuple]] = {"program": {}, "request": {}, "memory": {}}
-        self.prefetch_attempts: set[tuple[int, str, int]] = set()
 
     def progress_possible(self) -> bool:
         return self.sim.has_pending_work
@@ -132,7 +127,7 @@ class Controller:
             if sim.log is not None:
                 sim.record("offline_oracle_edit", self.jobs[selected.job_id], epoch=sim.admission_epoch,
                            layer=layer, action=selected.kind, side=selected.side,
-                           victims=selected.victims, for_turn=selected.turn + 1, tokens=selected.tokens)
+                           victims=selected.victims, for_turn=selected.turn + 1)
         return selected
 
     def neighbors(self) -> tuple[Schedule, ...]:
@@ -191,7 +186,7 @@ class Controller:
             sim.admit_requests(self.request)
             if not sim.program_queue or len(sim.active_programs) == active or self.program_delay_at == sim.now:
                 break
-        while self.speculate():
+        while self.evict_idle():
             if sim.has_events_now:
                 break
 
@@ -213,14 +208,14 @@ class Controller:
         free = sim.free_bytes()
         default = hit or head
         needed = sim.target(head) - head.job.slots[head.side].resident
-        busy = head.job.slots[head.side].state in BUSY_SLOTS
+        busy = head.job.slots[head.side].state == "evicting"
         blocked = busy or needed > free
         options = []
         for request in queue:
             job, side = request.job, request.side
             slot = job.slots[side]
             target = sim.target(request)
-            if slot.state in BUSY_SLOTS or target > sim.capacity:
+            if slot.state == "evicting" or target > sim.capacity:
                 continue
             shortfall = target - slot.resident - free
             priority = (-job.turn, self.future[job.id].remaining[job.turn], request.order)
@@ -288,7 +283,8 @@ class Controller:
         if turn is None:
             cost = 0
         elif side == "kv":
-            tokens = int(job.arrival.trace.rounds[turn].prefix * sim.profile.prefix_fraction)
+            prefix = int(job.arrival.trace.rounds[turn].prefix * sim.profile.prefix_fraction)
+            tokens = min(prefix, resident // sim.profile.kv_bytes_per_token)
             cost = ceil(TICKS_PER_SECOND * tokens / sim.profile.prefill_tps[0])
         else:
             cost = ticks(sim.profile.tool_read_s + sim.profile.tool_restore_s)
@@ -312,12 +308,11 @@ class Controller:
                     break
         return tuple(plans[1:] if skip_lru else plans)
 
-    def speculate(self) -> bool:
+    def evict_idle(self) -> bool:
         sim = self.sim
         if not sim.active_programs or not self.inspect("memory"):
             return False
         free = sim.free_bytes()
-        idle_gpu = sim.gpu_idle
         queue = sim.waiting["global"]
         waiting = {(request.job.id, request.side) for request in queue}
         options = []
@@ -326,42 +321,16 @@ class Controller:
                 if (job.id, side) in waiting:
                     continue
                 slot = job.slots[side]
+                if slot.state != "idle" or not slot.resident:
+                    continue
                 turn, eta = self.future_use(job, side)
-                if slot.state == "idle" and slot.resident and slot.prefetched_for is None:
-                    if turn is None or eta > 0:
-                        options.append((Action("evict", job.id, job.turn, side),
-                                        (1, turn is not None, free, *self.victim_key((job, side)))))
-                    continue
-                if (not self.prefetch or slot.state != "evicted" or turn is None or eta <= 0
-                        or (job.id, side, turn) in self.prefetch_attempts):
-                    continue
-                if side == "tool":
-                    peak = max(job.arrival.trace.tool_resident, sim.profile.restore_peak)
-                    if peak <= free and job.arrival.trace.tool_peak <= sim.capacity:
-                        restore = ticks(sim.profile.tool_read_s) + ticks(sim.profile.tool_restore_s)
-                        delay = max(0, sim.disk_free_at - sim.now) + restore
-                        options.append((Action("prefetch", job.id, turn, side),
-                                        (0, -min(eta, delay), abs(eta - delay), job.id)))
-                elif idle_gpu and job.phase == "tool_execute":
-                    round_ = job.arrival.trace.rounds[turn]
-                    tokens = int(round_.prefix * sim.profile.prefix_fraction)
-                    if (0 < tokens * sim.profile.kv_bytes_per_token <= free
-                            and (round_.prompt + round_.output) * sim.profile.kv_bytes_per_token <= sim.capacity):
-                        delay = ceil(TICKS_PER_SECOND * tokens / sim.profile.prefill_tps[0])
-                        options.append((Action("prefetch", job.id, turn, side, tokens=tokens),
-                                        (0, -min(eta, delay), abs(eta - delay), job.id)))
+                if turn is None or eta > 0:
+                    options.append((Action("evict", job.id, job.turn, side),
+                                    (turn is not None, free, *self.victim_key((job, side)))))
         action = self.choose("memory", options)
         if action is None:
             return False
-        job = self.jobs[action.job_id]
-        if action.kind == "evict":
-            sim.start_eviction(job, action.side)
-        else:
-            self.prefetch_attempts.add((job.id, action.side, action.turn))
-            if action.side == "tool":
-                sim.prefetch_tool(job, action.turn)
-            else:
-                sim.prefetch_kv(job, action.turn, action.tokens)
+        sim.start_eviction(self.jobs[action.job_id], action.side)
         return True
 
 
@@ -395,7 +364,7 @@ def rollout(profile, arrivals, policy, future, schedule, *, collect, log=None):
 
 def search_variant(
     profile: Profile, arrivals: tuple[Arrival, ...], policy: Policy, *,
-    budget: int = DEFAULT_ROLLOUTS, warm_start: Schedule | None = None, log=None, replay: bool = True,
+    budget: int = DEFAULT_ROLLOUTS, log=None, replay: bool = True,
 ) -> SearchResult | tuple[Candidate, int]:
     if policy.name not in OFFLINE_POLICIES or budget < 1:
         raise ValueError("offline oracle search requires an oracle policy and a positive rollout budget")
@@ -411,8 +380,6 @@ def search_variant(
             total_flow_ns(result), controller.neighbors(),
         )
 
-    if warm_start is not None:
-        evaluate(warm_start)
     # With a slot for every arrival, the unedited FIFO recipe matches shared admission.
     count = len(arrivals)
     evaluate(Schedule(Recipe(count)))

@@ -13,7 +13,6 @@ from .trace import Round, Trace
 
 Queue = Literal["kv", "tool", "global"]
 SIDES: tuple[Side, Side] = ("kv", "tool")
-BUSY_SLOTS = ("evicting", "prefetching")
 
 
 @dataclass(frozen=True)
@@ -29,7 +28,6 @@ class Slot:
     resident: int = 0
     reserved: int = 0
     last_used: int = 0
-    prefetched_for: int | None = None
 
 
 @dataclass
@@ -127,7 +125,6 @@ class Simulator:
         self.reprefill_until = 0
         self.last_batch = "decode"
         self.disk_free_at = 0
-        self.kv_prefetch_inflight = False
         for job in sorted(self.jobs, key=lambda job: job.id):
             if policy.queues_programs:
                 self.schedule(job.arrival.at_ns, self.queue_program, job, priority=1)
@@ -149,10 +146,6 @@ class Simulator:
     @property
     def has_events_now(self) -> bool:
         return bool(self.events and self.events[0][0] == self.now)
-
-    @property
-    def gpu_idle(self) -> bool:
-        return not (self.gpu_batch or self.reprefill or self.prefill or self.decode)
 
     def charged(self, side: Side) -> int:
         return self.resident[side] + self.reserved[side] + self.held[side]
@@ -200,9 +193,9 @@ class Simulator:
                 self.tool_active_bytes -= slot.resident
             if state == "active":
                 self.tool_active_bytes += resident
-            if slot.state in ("active", "restoring", "prefetching"):
+            if slot.state in ("active", "restoring"):
                 self.tool_inflight_bytes -= slot.resident
-            if state in ("active", "restoring", "prefetching"):
+            if state in ("active", "restoring"):
                 self.tool_inflight_bytes += resident
         self.resident[side] += resident - slot.resident
         self.reserved[side] += reserved - slot.reserved
@@ -250,8 +243,7 @@ class Simulator:
         job.outcome = outcome
         assert sum(job.times.values()) == self.now - job.arrival.at_ns
         for side in SIDES:
-            if job.slots[side].state not in BUSY_SLOTS:
-                self.drop_prefetch(job, side)
+            if job.slots[side].state != "evicting":
                 self.set_slot(job, side, "closed", 0)
         self.record("terminal", job, outcome=outcome)
 
@@ -331,8 +323,12 @@ class Simulator:
                 continue
             job, side = request.job, request.side
             slot = job.slots[side]
-            if slot.state != "idle" or not slot.resident or (side == "kv" and not self.prefix_tokens(job)):
+            if slot.state != "idle" or not slot.resident:
                 continue
+            if side == "kv":
+                prefix_bytes = self.prefix_tokens(job) * self.profile.kv_bytes_per_token
+                if not 0 < prefix_bytes <= slot.resident:
+                    continue
             target = self.target(request)
             if not self.policy.spec.enforce_capacity or target - slot.resident <= free:
                 # Existing reclaim holds are charged against free space.
@@ -363,7 +359,7 @@ class Simulator:
             self.held[side] -= reclaim.held
             del self.reclaims[key]
             target = self.target(request)
-            assert slot.state not in BUSY_SLOTS and target - slot.resident <= self.free_bytes()
+            assert slot.state != "evicting" and target - slot.resident <= self.free_bytes()
             self.start_request(request, target, oracle_bypass=reclaim.oracle_bypass)
             return True
         target = self.target(request)
@@ -390,12 +386,12 @@ class Simulator:
             )
             self.terminal(job, f"{side}_allocation_exceeds_cap")
             return True
-        if slot.state not in BUSY_SLOTS and needed <= side_free:
+        if slot.state != "evicting" and needed <= side_free:
             self.start_request(request, target)
             return True
 
         self.record_block(request, needed, side_free, total_free)
-        if slot.state in BUSY_SLOTS:
+        if slot.state == "evicting":
             return False
 
         selected = []
@@ -410,9 +406,7 @@ class Simulator:
 
     def record_block(self, request: Request, needed: int, side_free: int, total_free: int) -> None:
         job, side = request.job, request.side
-        block_kind = {"evicting": "own_eviction", "prefetching": "own_prefetch"}.get(
-            job.slots[side].state, "capacity",
-        )
+        block_kind = "own_eviction" if job.slots[side].state == "evicting" else "capacity"
         block = (block_kind, needed, side_free, total_free)
         if block != request.last_block:
             request.last_block = block
@@ -429,6 +423,7 @@ class Simulator:
                 needed_bytes=needed, side_free_bytes=side_free, total_free_bytes=total_free,
                 partition_stranded=stranded, request_order=request.order,
             )
+
     def eviction_candidates(self, request: Request) -> list[tuple[Job, Side]]:
         job, side = request.job, request.side
         eligible_sides = SIDES if self.policy.global_queue else (side,)
@@ -439,6 +434,7 @@ class Simulator:
              and other.slots[victim_side].state == "idle" and other.slots[victim_side].resident),
             key=lambda candidate: (candidate[0].slots[candidate[1]].last_used, candidate[0].id),
         )
+
     def start_reclaim(
         self, request: Request, needed: int, side_free: int,
         selected: list[tuple[Job, Side]], *, oracle_bypass: bool = False,
@@ -446,6 +442,17 @@ class Simulator:
         job, side = request.job, request.side
         key = self.queue_for(side)
         assert key not in self.reclaims and 0 <= side_free < needed
+        shortfall = needed - side_free
+        token_bytes = self.profile.kv_bytes_per_token
+        evictions = []
+        for victim, victim_side in selected:
+            assert shortfall > 0
+            release = victim.slots[victim_side].resident
+            if victim_side == "kv":
+                release = min(release, ((shortfall + token_bytes - 1) // token_bytes) * token_bytes)
+            evictions.append((victim, victim_side, release))
+            shortfall -= release
+        assert shortfall <= 0
         reclaim = Reclaim(request, needed, len(selected), side_free, oracle_bypass)
         self.reclaims[key] = reclaim
         self.held[side] += reclaim.held
@@ -455,8 +462,9 @@ class Simulator:
             victims=[{"job_id": victim.id, "side": victim_side} for victim, victim_side in selected],
             **({"oracle_bypass": True} if oracle_bypass else {}),
         )
-        for victim, victim_side in selected:
-            self.start_eviction(victim, victim_side, reclaim)
+        for victim, victim_side, release in evictions:
+            self.start_eviction(victim, victim_side, reclaim, release_bytes=release)
+
     def start_request(
         self, request: Request, target: int, *, bypass: bool = False, oracle_bypass: bool = False,
     ) -> None:
@@ -473,11 +481,6 @@ class Simulator:
             assert head is request
         slot = job.slots[side]
         old_state, old_resident = slot.state, slot.resident
-        if slot.prefetched_for is not None:
-            assert slot.prefetched_for == job.turn
-            slot.prefetched_for = None
-            self.counters[f"{side}_prefetch_hits"] += 1
-            self.record("prefetch_hit", job, side=side)
         self.record(
             "admit", job, side=side, prior_state=old_state, target_bytes=target,
             reservation_delta_bytes=target - old_resident, resident_bypass=bypass,
@@ -491,28 +494,26 @@ class Simulator:
         else:
             self.start_tool(job)
 
-    def drop_prefetch(self, job: Job, side: Side) -> None:
-        slot = job.slots[side]
-        if slot.prefetched_for is not None:
-            slot.prefetched_for = None
-            self.counters[f"{side}_prefetch_unused"] += 1
-            if side == "kv":
-                self.counters["kv_prefetch_unused_tokens"] += slot.resident // self.profile.kv_bytes_per_token
-            self.record("prefetch_unused", job, side=side)
-
-    def start_eviction(self, job: Job, side: Side, reclaim: Reclaim | None = None) -> None:
+    def start_eviction(
+        self, job: Job, side: Side, reclaim: Reclaim | None = None, *, release_bytes: int | None = None,
+    ) -> None:
         slot = job.slots[side]
         assert slot.state == "idle" and slot.resident and not slot.reserved
-        self.drop_prefetch(job, side)
+        release = slot.resident if release_bytes is None else release_bytes
+        assert 0 < release <= slot.resident
+        if side == "kv":
+            assert release % self.profile.kv_bytes_per_token == 0
+        else:
+            assert release == slot.resident
         slot.state = "evicting"
         self.admission_epoch += 1
         job.counts[f"{side}_evictions"] += 1
         requester = ({"requester_side": reclaim.request.side, "request_order": reclaim.request.order}
                      if reclaim is not None else {"proactive": True})
-        self.record("evict_start", job, side=side, bytes_to_free=slot.resident,
+        self.record("evict_start", job, side=side, bytes_to_free=release,
                     **requester)
         if side == "kv":
-            self.after(ticks(self.profile.kv_evict_s), self.finish_eviction, job, side, reclaim, self.now)
+            self.after(ticks(self.profile.kv_evict_s), self.finish_eviction, job, side, reclaim, self.now, release)
         else:
             self.after(ticks(self.profile.tool_save_s), self.saved, job, reclaim, self.now)
 
@@ -523,13 +524,23 @@ class Simulator:
     def written(self, job: Job, reclaim: Reclaim | None, started: int) -> None:
         self.after(ticks(self.profile.tool_release_s), self.finish_eviction, job, "tool", reclaim, started)
 
-    def finish_eviction(self, job: Job, side: Side, reclaim: Reclaim | None, started: int) -> None:
-        released = job.slots[side].resident
-        self.set_slot(job, side, "closed" if job.terminal_at is not None else "evicted", 0)
+    def finish_eviction(
+        self, job: Job, side: Side, reclaim: Reclaim | None, started: int, release_bytes: int | None = None,
+    ) -> None:
+        slot = job.slots[side]
+        assert slot.state == "evicting"
+        release = slot.resident if release_bytes is None else release_bytes
+        remaining = slot.resident - release
+        cleanup = 0
+        if job.terminal_at is not None:
+            cleanup = remaining
+            self.set_slot(job, side, "closed", 0)
+        else:
+            self.set_slot(job, side, "idle" if remaining else "evicted", remaining)
         self.counters[f"{side}_eviction_ns"] += self.now - started
         requester = {"proactive": True}
         if reclaim is not None:
-            hold = min(released, reclaim.needed - reclaim.held)
+            hold = min(release, reclaim.needed - reclaim.held)
             reclaim.held += hold
             reclaim.remaining -= 1
             requester_side = reclaim.request.side
@@ -539,7 +550,8 @@ class Simulator:
             requester = {"requester_id": reclaim.request.job.id, "requester_side": requester_side,
                          "request_order": reclaim.request.order}
         self.record(
-            "evict_finish", job, side=side, released_bytes=released,
+            "evict_finish", job, side=side, released_bytes=release + cleanup,
+            **({"terminal_cleanup_bytes": cleanup} if cleanup else {}),
             duration_ns=self.now - started, **requester,
         )
 
@@ -577,50 +589,6 @@ class Simulator:
         self.record("tool_restore_finish", job, duration_ns=self.now - job.phase_since)
         self.start_tool(job)
 
-    def prefetch_tool(self, job: Job, turn: int) -> None:
-        trace = job.arrival.trace
-        peak = max(trace.tool_resident, self.profile.restore_peak)
-        assert job.slots["tool"].state == "evicted" and peak <= self.free_bytes()
-        self.set_slot(job, "tool", "prefetching", peak)
-        self.counters["tool_prefetches"] += 1
-        self.record("prefetch_start", job, side="tool", for_turn=turn + 1, peak_bytes=peak)
-        self.disk(job, "read", self.profile.tool_read_s, self.tool_prefetch_read, job, turn, self.now)
-
-    def tool_prefetch_read(self, job: Job, turn: int, started: int) -> None:
-        self.after(ticks(self.profile.tool_restore_s), self.finish_prefetch, job, "tool", turn,
-                   job.arrival.trace.tool_resident, started)
-
-    def prefetch_kv(self, job: Job, turn: int, tokens: int) -> None:
-        amount = tokens * self.profile.kv_bytes_per_token
-        assert not (self.gpu_batch or self.reprefill or self.prefill or self.decode)
-        assert job.slots["kv"].state == "evicted" and 0 < amount <= self.free_bytes()
-        duration = max(1, ceil(TICKS_PER_SECOND * tokens / self.profile.prefill_tps[0]))
-        self.set_slot(job, "kv", "prefetching", 0, amount)
-        self.gpu_batch = (job,)
-        self.kv_prefetch_inflight = True
-        self.reprefill_until = self.now + duration
-        self.counters["kv_prefetches"] += 1
-        self.counters["kv_prefetch_tokens"] += tokens
-        self.counters["kv_prefetch_gpu_ns"] += duration
-        self.record("prefetch_start", job, side="kv", for_turn=turn + 1, tokens=tokens,
-                    duration_ns=duration)
-        self.after(duration, self.finish_prefetch, job, "kv", turn, amount, self.now)
-
-    def finish_prefetch(self, job: Job, side: Side, turn: int, amount: int, started: int) -> None:
-        if side == "kv":
-            self.gpu_batch = ()
-            self.kv_prefetch_inflight = False
-        self.set_slot(job, side, "idle", amount)
-        slot = job.slots[side]
-        slot.last_used = self.now
-        slot.prefetched_for = turn
-        self.counters[f"{side}_prefetch_elapsed_ns"] += self.now - started
-        self.record("prefetch_finish", job, side=side, for_turn=turn + 1,
-                    duration_ns=self.now - started, resident_bytes=amount)
-        if job.terminal_at is not None:
-            self.drop_prefetch(job, side)
-            self.set_slot(job, side, "closed", 0)
-
     def start_tool(self, job: Job) -> None:
         self.set_slot(job, "tool", "active", job.arrival.trace.tool_peak)
         self.phase(job, "tool_execute")
@@ -636,11 +604,11 @@ class Simulator:
 
     def start_inference(self, job: Job, target: int, old_state: str, old_resident: int) -> None:
         prefix = self.prefix_tokens(job)
-        reused = prefix if old_state == "idle" else 0
-        job.reprefill_tokens = prefix if old_state == "evicted" else 0
+        token_bytes = self.profile.kv_bytes_per_token
+        reused = min(prefix, old_resident // token_bytes) if old_state == "idle" else 0
+        job.reprefill_tokens = prefix - reused if old_state in ("idle", "evicted") else 0
         job.counts["reused_prompt_tokens"] += reused
-        assert reused * self.profile.kv_bytes_per_token <= old_resident
-        resident = reused * self.profile.kv_bytes_per_token
+        resident = reused * token_bytes
         self.set_slot(job, "kv", "active", resident, target - resident)
         job.prefill_left = job.round.prompt - reused - job.reprefill_tokens
         job.decode_left = job.round.output
@@ -782,8 +750,7 @@ class Simulator:
             if self.measure_memory:
                 elapsed = end - self.now
                 kv = sum(job.slots["kv"].resident for job in self.gpu_batch)
-                productive_kv = (kv if self.gpu_batch and not self.kv_prefetch_inflight
-                                 and self.gpu_batch[0].phase != "reprefill" else 0)
+                productive_kv = kv if self.gpu_batch and self.gpu_batch[0].phase != "reprefill" else 0
                 self.counters["resident_byte_ns"] += (self.resident["kv"] + self.resident["tool"]) * elapsed
                 self.counters["active_byte_ns"] += (kv + self.tool_inflight_bytes) * elapsed
                 self.counters["productive_byte_ns"] += (productive_kv + self.tool_active_bytes) * elapsed

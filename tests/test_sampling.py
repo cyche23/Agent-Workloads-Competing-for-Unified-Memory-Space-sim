@@ -162,7 +162,7 @@ class SamplingTests(unittest.TestCase):
                         for a in planned["arrivals"]]
             with (out / "agents.csv").open() as stream:
                 rows = list(csv.DictReader(stream))
-            self.assertEqual(len(rows), 15)
+            self.assertEqual(len(rows), 12)
             self.assertEqual({row["group"] for row in rows}, {"swe", "terminal", "osworld"})
             for case_id in {row["case_id"] for row in rows}:
                 actual = [(r["job_id"], r["instance"], r["group"], r["class_id"])

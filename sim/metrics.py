@@ -23,13 +23,11 @@ RUN_TIMERS = (
     "prefill_gpu_ns", "decode_gpu_ns", "reprefill_gpu_ns", "kv_eviction_ns",
     "tool_eviction_ns", "checkpoint_read_ns", "checkpoint_write_ns",
     "checkpoint_disk_queue_ns",
-    "kv_prefetch_gpu_ns", "kv_prefetch_elapsed_ns", "tool_prefetch_elapsed_ns",
 )
 RUN_COUNTS = (
     "prefill_batches", "decode_batches", "max_prefill_batch", "max_decode_batch",
     "max_partition_shortfall_bytes", "tool_request_kv_evictions", "kv_request_tool_evictions",
-    "max_active_programs", "kv_prefetches", "tool_prefetches", "kv_prefetch_hits", "tool_prefetch_hits",
-    "kv_prefetch_tokens", "kv_prefetch_unused", "kv_prefetch_unused_tokens", "tool_prefetch_unused",
+    "max_active_programs",
 )
 
 

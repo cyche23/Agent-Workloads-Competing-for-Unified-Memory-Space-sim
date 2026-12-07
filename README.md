@@ -1,6 +1,6 @@
 # 统一内存 Agent workload 仿真
 
-用 Agent 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池、两个同预算 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
+用 Agent 多轮轨迹重放单台统一内存设备上的本地推理与工具执行。比较固定分区、同预算共享池、同预算离线 oracle 和宽预算诊断组，衡量内存排队、KV 重算、工具恢复与端到端表现。
 
 ## 运行
 
@@ -92,12 +92,12 @@ done
 - 按推理请求 ID 关联工具调用。一轮中重叠的工具区间按时长并集重放。常驻量和峰值分别取有效空闲样本中位数和有效执行样本最大值，也可以提供同一工具环境的实测标定值。迁移后的默认样例保留原批次的采样统计范围。
 - 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。新 token 按配置中的 prefill 和 decode 批吞吐处理。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
 - 工具保留环境常驻量，工作期间占用执行峰值。空闲环境经过保存、写入与释放阶段后才交还 DRAM。恢复预留执行与恢复峰值中的较大值，读盘和恢复可以与其他 agent 的执行重叠。磁盘读写使用同一个 FIFO 通道。历史恢复总时长用于校准，读盘份额是配置代理。
-- 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO。队首容量不足时，全局 LRU 可以驱逐任意空闲 KV 或工具环境，实际释放后再准入。宽预算组使用相同的准入次序。
-- 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
+- 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO，队首容量不足时可按全局 LRU 回收空闲 KV 或工具环境。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放。请求在回收完成后准入，每次 KV 驱逐沿用 `kv_evict_s`。宽预算组使用相同的准入次序。
+- 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀完整驻留或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
 
 ## 全轨迹 Oracle 与优化上界
 
-`sim run` 默认运行两个全轨迹 oracle 变体。可以在 `experiment_config.py` 中将 Oracle 配置改为 `oracle=OracleConfig(rollouts=128)`，再运行较小搜索预算的 quick 实验：
+`sim run` 默认运行无预取的全轨迹 oracle。可以在 `experiment_config.py` 中将 Oracle 配置改为 `oracle=OracleConfig(rollouts=128)`，再运行较小搜索预算的 quick 实验。
 
 ```bash
 python -m sim run --config experiment_config.py --workload workloads/balanced.py --out results/offline-oracle-quick \
@@ -110,17 +110,16 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 python -m sim run --config experiment_config.py --workload workloads/balanced.py --out results/offline-oracle-full
 ```
 
-每个 workload 运行两类同预算基线、两个全轨迹 oracle 变体和一个宽预算诊断组。
+每个 workload 运行两类同预算基线、一个全轨迹 oracle 和一个宽预算诊断组。
 
 | 策略 | 作用 |
 | --- | --- |
 | `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
 | `shared` | 使用同预算共享池、统一 FIFO、驻留命中直通和全局 LRU。 |
-| `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。 |
-| `oracle_offline` | 加入工具 checkpoint 预取和 KV 前缀提前重算，并将无预取组的获选调度作为候选。 |
+| `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。工具和 KV 恢复由实际请求触发。 |
 | `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
 
-搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。工具预取走现有 FIFO 磁盘，计入恢复峰值并在恢复后只保留工具常驻量。KV 预取用空闲 GPU 重算下一轮可复用的前缀，计入预留和重算时间。需求批次仍使用既有 GPU 调度，工具执行和新 token 计算按 trace 顺序推进。`oracle.rollouts` 默认为每个变体、每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
+搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。请求触发的回收使用相同的按缺口规则，主动驱逐释放选中的整份空闲 KV 或工具环境。`oracle.rollouts` 默认为每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
 
 累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链及单 GPU 必做工作量。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`oracle.solve_s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
 
@@ -134,8 +133,8 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 | `traces.json`、`workloads.json` | 归一化轨迹、内存证据与前缀覆盖信息、各对照组共用的到达清单 |
 | `plan.json` | 执行前展开的场景与 workload、策略矩阵、实际进程数和回放预算 |
 | `runs.csv`、`agents.csv` | 逐 seed 的运行和 Agent 指标、失败原因、队首和队尾等待、驻留命中直通和 oracle 越序准入 |
-| `events.jsonl.gz` | 纳秒粒度的回放事件、内存账本、驱逐和预取 |
-| `oracle_schedules.json` | 两个 oracle 变体的获选调度和回放次数 |
+| `events.jsonl.gz` | 纳秒粒度的回放事件、内存账本、驱逐和恢复 |
+| `oracle_schedules.json` | 每个 workload 的获选 oracle 调度和回放次数 |
 | `comparisons.csv`、`report.md` | 最佳固定分区、累计端到端时延、同预算基线对比和最优性差距上界 |
 
 Goodput 的分母为首个到达到最后一个任务终态之间的时间。部分失败时结合完成数和成对完成样本一起解读。结果是当前假设下的仿真证据。真实设备的内存占用、批吞吐和恢复开销仍需独立校准。
@@ -156,7 +155,7 @@ python -m sim plot-memory \
   --run "$sim_run_dir" \
   --case burst/n8/seed0/fixed90 \
   --case burst/n8/seed0/shared \
-  --case burst/n8/seed0/oracle_offline \
+  --case burst/n8/seed0/oracle_offline_no_prefetch \
   --out "${sim_run_dir}-memory"
 
 python -m sim plot-memory \
@@ -164,7 +163,6 @@ python -m sim plot-memory \
   --case burst/n8/seed0/fixed90 \
   --case burst/n8/seed0/shared \
   --case burst/n8/seed0/oracle_offline_no_prefetch \
-  --case burst/n8/seed0/oracle_offline \
   --out "results/offline-oracle-quick-memory"
 ```
 

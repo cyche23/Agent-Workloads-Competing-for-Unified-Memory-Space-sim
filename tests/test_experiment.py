@@ -93,7 +93,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertFalse(quick.evaluate_acceptance)
         self.assertEqual(quick.config.execution.workers, 2)
         self.assertEqual(quick.config.oracle.rollouts, 16)
-        self.assertEqual(quick.manifest()["max_search_rollouts"], 64)
+        self.assertEqual(quick.manifest()["max_search_rollouts"], 32)
         full = build_plan(config, traces())
         self.assertEqual([case.workload_id for case in full.cases], [
             "burst/n2/seed0", "burst/n2/seed1", "burst/n3/seed0", "burst/n3/seed1",
@@ -179,22 +179,22 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             status = json.loads((out / "status.json").read_text())
             self.assertEqual(status["status"], "completed")
-            self.assertEqual(status["cases"], 10)
+            self.assertEqual(status["cases"], 8)
             self.assertEqual(status["acceptance"], "not_evaluated")
             config = json.loads((out / "config.json").read_text())
-            self.assertEqual(config["schema_version"], 4)
+            self.assertEqual(config["schema_version"], 5)
             self.assertEqual(set(config["profiles_by_scenario"]), {"burst"})
             self.assertEqual(config["oracle"]["rollouts"], 1)
             plan = json.loads((out / "plan.json").read_text())
             self.assertEqual(plan["schema_version"], 3)
             self.assertEqual(plan["scenario"], "burst")
-            self.assertEqual(plan["final_replays"], 10)
+            self.assertEqual(plan["final_replays"], 8)
             self.assertEqual(plan["workers"], min(2, config["execution"]["workers"]))
             for name in ("runs.csv", "agents.csv", "comparisons.csv", "report.md", "sources.json"):
                 self.assertTrue((out / name).is_file(), name)
             with gzip.open(out / "events.jsonl.gz", "rt") as stream:
                 events = [json.loads(line) for line in stream]
-            self.assertEqual(sum(event["event"] == "drained" for event in events), 10)
+            self.assertEqual(sum(event["event"] == "drained" for event in events), 8)
             starts = [event for event in events if event["event"] == "case_start"]
             self.assertEqual({event["scenario"] for event in starts}, {"burst"})
             workloads = json.loads((out / "workloads.json").read_text())

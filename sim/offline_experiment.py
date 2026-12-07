@@ -8,31 +8,23 @@ from .config import OracleConfig, Profile, seconds
 from .engine import Arrival
 from .offline_oracle import Candidate, search_variant
 from .oracle_bound import Bound, lower_bound
-from .policies import COMPARISONS, ComparisonSpec, Policy
+from .policies import COMPARISONS, OFFLINE_ORACLE, ComparisonSpec, Policy
 from .report import best_fixed_split
 
 
 @dataclass(frozen=True)
 class Prepared:
-    no_prefetch: Candidate
-    no_prefetch_rollouts: int
     oracle: Candidate
     oracle_rollouts: int
     bound: Bound
 
 
 def prepare(profile: Profile, arrivals: tuple[Arrival, ...], options: OracleConfig) -> Prepared:
-    no_prefetch, no_prefetch_rollouts = search_variant(
-        profile, arrivals, Policy("oracle_offline_no_prefetch"), budget=options.rollouts, replay=False,
-    )
     oracle, oracle_rollouts = search_variant(
-        profile, arrivals, Policy("oracle_offline"), budget=options.rollouts,
-        warm_start=no_prefetch.schedule, replay=False,
+        profile, arrivals, Policy(OFFLINE_ORACLE), budget=options.rollouts, replay=False,
     )
-    if no_prefetch.flow is not None:
-        assert oracle.flow is not None and oracle.flow <= no_prefetch.flow
     bound = lower_bound(profile, arrivals, oracle.flow, method=options.bound, solve_s=options.solve_s)
-    return Prepared(no_prefetch, no_prefetch_rollouts, oracle, oracle_rollouts, bound)
+    return Prepared(oracle, oracle_rollouts, bound)
 
 
 def comparison_rows(runs: list[dict], comparisons: tuple[ComparisonSpec, ...] = COMPARISONS) -> list[dict]:
@@ -49,21 +41,20 @@ def comparison_rows(runs: list[dict], comparisons: tuple[ComparisonSpec, ...] = 
     for cases in grouped.values():
         for spec in comparisons:
             oracle = cases.get((spec.oracle, None))
-            ablation = cases.get((spec.ablation, None))
-            if oracle is None or ablation is None:
+            if oracle is None:
                 continue
             split = best.get((oracle.get("workload_fingerprint", "legacy"), oracle["scenario"],
                               oracle["concurrency"])) if spec.baseline == "fixed" else None
             baseline = cases.get((spec.baseline, split))
             if baseline is not None:
-                rows.append(compare(baseline, ablation, oracle))
+                rows.append(compare(baseline, oracle))
     return rows
 
 
-def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
-    assert baseline["submitted"] == oracle["submitted"] == ablation["submitted"]
+def compare(baseline: dict, oracle: dict) -> dict:
+    assert baseline["submitted"] == oracle["submitted"]
     base_ns, oracle_ns = baseline["total_e2e_ns"], oracle["total_e2e_ns"]
-    ablation_ns, lower_ns = ablation["total_e2e_ns"], oracle["latency_lower_bound_ns"]
+    lower_ns = oracle["latency_lower_bound_ns"]
     saved = base_ns - oracle_ns if base_ns is not None and oracle_ns is not None else None
     gap = oracle_ns - lower_ns if oracle_ns is not None else None
     upper = base_ns - lower_ns if base_ns is not None else None
@@ -81,13 +72,10 @@ def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
         "baseline_inference_percent": baseline["inference_percent"],
         "baseline_case_id": baseline["case_id"],
         "baseline_completed": baseline["completed"],
-        "no_prefetch_completed": ablation["completed"],
         "oracle_completed": oracle["completed"],
         "baseline_failure_reasons": baseline["failure_reasons"],
-        "no_prefetch_failure_reasons": ablation["failure_reasons"],
         "oracle_failure_reasons": oracle["failure_reasons"],
         "baseline_total_e2e_ns": base_ns,
-        "no_prefetch_total_e2e_ns": ablation_ns,
         "oracle_total_e2e_ns": oracle_ns,
         "latency_lower_bound_ns": lower_ns,
         "analytic_lower_bound_ns": oracle["analytic_lower_bound_ns"],
@@ -99,13 +87,11 @@ def compare(baseline: dict, ablation: dict, oracle: dict) -> dict:
         "realized_savings_fraction": saved / base_ns if saved is not None and base_ns else None,
         "max_savings_fraction": upper / base_ns if upper is not None and base_ns else None,
         "remaining_gap_fraction_of_oracle": gap / oracle_ns if gap is not None and oracle_ns else None,
-        "prefetch_savings_ns": ablation_ns - oracle_ns if ablation_ns is not None and oracle_ns is not None else None,
         "baseline_active_utilization": baseline["mean_active_utilization"],
         "oracle_active_utilization": oracle["mean_active_utilization"],
         "baseline_productive_utilization": baseline["mean_productive_utilization"],
         "oracle_productive_utilization": oracle["mean_productive_utilization"],
         "oracle_rollouts": oracle["oracle_rollouts"],
-        "no_prefetch_rollouts": ablation["oracle_rollouts"],
         "outcome": outcome,
     }
 
@@ -147,12 +133,12 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
     lines = [
         "# 全轨迹 Oracle",
         "",
-        "`oracle_offline_no_prefetch` 搜索准入和驱逐调度，`oracle_offline` 还会搜索工具与 KV 预取。",
+        "`oracle_offline_no_prefetch` 用完整轨迹搜索准入、等待和驱逐调度，恢复由实际请求触发。",
         "固定分区和共享池使用与 oracle 相同的 DRAM、GPU、磁盘和到达序列。"
         "固定分区按并发度汇总各 seed，依次按完成数、goodput 择优，同分取较小的推理份额。",
         "每个任务从原始到达计时。仅在对比双方都完成全部任务时计算累计时延节省。"
         "主矩阵统计覆盖 burst 的所有并发度与 seed，所有任务在时刻 0 同时到达。",
-        f"每个 oracle 变体的回放预算为 {options.rollouts}，下界方法为 `{options.bound}`。",
+        f"每个 workload 的 oracle 回放预算为 {options.rollouts}，下界方法为 `{options.bound}`。",
         "",
     ]
     for name, fingerprint in dict.fromkeys((row["workload_name"], row["workload_fingerprint"]) for row in rows):
@@ -183,13 +169,13 @@ def write_offline_report(path: Path, rows: list[dict], summaries: dict[str, dict
             ])
     lines.extend([
         "## 逐 Workload 对比", "",
-        "| Workload | 基线 | 基线/无预取/Oracle 完成数 | B 秒 | 无预取秒 | U 秒 | L 秒 | B−U 秒 | U−L 秒 | 下界状态 |",
+        "| Workload | 基线 | 基线/Oracle 完成数 | B 秒 | U 秒 | L 秒 | B−U 秒 | U−L 秒 | 下界状态 |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ])
     for row in rows:
-        completion = "/".join(str(row[f"{name}_completed"]) for name in ("baseline", "no_prefetch", "oracle"))
+        completion = "/".join(str(row[f"{name}_completed"]) for name in ("baseline", "oracle"))
         times = " | ".join(display_ns(row[field]) for field in (
-            "baseline_total_e2e_ns", "no_prefetch_total_e2e_ns", "oracle_total_e2e_ns",
+            "baseline_total_e2e_ns", "oracle_total_e2e_ns",
             "latency_lower_bound_ns", "realized_savings_ns", "remaining_gap_ns",
         ))
         baseline = row["baseline_case_id"].rsplit("/", 1)[-1]

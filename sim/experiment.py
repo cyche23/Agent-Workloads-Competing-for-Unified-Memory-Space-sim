@@ -53,10 +53,7 @@ def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: 
         })
         evaluations = 0
         if policy.queues_programs:
-            if policy.spec.prefetch:
-                candidate, evaluations = prepared.oracle, prepared.oracle_rollouts
-            else:
-                candidate, evaluations = prepared.no_prefetch, prepared.no_prefetch_rollouts
+            candidate, evaluations = prepared.oracle, prepared.oracle_rollouts
             simulation = replay_candidate(profile, arrivals, policy, candidate, log=emit)
             selections.append({
                 "case_id": case_id, "rollouts": evaluations, "total_e2e_ns": candidate.flow,
@@ -133,7 +130,7 @@ def run_experiment(
             "sampling": plan.sampling.summary(),
         })
         writer.json("config.json", {
-            "schema_version": 4, **asdict(plan.config), "quick": quick,
+            "schema_version": 5, **asdict(plan.config), "quick": quick,
             "workload": asdict(workload), "dry_run": dry_run,
             "policies": {name: asdict(spec) for name, spec in POLICY_SPECS.items()},
             "profiles_by_scenario": {"burst": asdict(plan.config.experiment.profile)},

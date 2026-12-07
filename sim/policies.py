@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 Side = Literal["kv", "tool"]
+OFFLINE_ORACLE = "oracle_offline_no_prefetch"
 
 
 @dataclass(frozen=True)
@@ -13,19 +14,14 @@ class PolicySpec:
     global_queue: bool = True
     queues_programs: bool = False
     enforce_capacity: bool = True
-    prefetch: bool = False
     baseline: bool = False
 
 
 POLICY_SPECS = {
-    "fixed": PolicySpec("per_side_fifo", "per_side_lru", global_queue=False, baseline=True),
-    "shared": PolicySpec("global_fifo_with_resident_hits", "global_lru", baseline=True),
-    "oracle_offline_no_prefetch": PolicySpec(
-        "whole_trace_program_and_round_search", "whole_trace_whole_kv_or_tool", queues_programs=True,
-    ),
-    "oracle_offline": PolicySpec(
-        "whole_trace_program_and_round_search", "whole_trace_whole_kv_or_tool_with_prefetch",
-        queues_programs=True, prefetch=True,
+    "fixed": PolicySpec("per_side_fifo", "per_side_lru_with_partial_kv", global_queue=False, baseline=True),
+    "shared": PolicySpec("global_fifo_with_resident_hits", "global_lru_with_partial_kv", baseline=True),
+    OFFLINE_ORACLE: PolicySpec(
+        "whole_trace_program_and_round_search", "whole_trace_search_with_partial_kv", queues_programs=True,
     ),
     "relaxed": PolicySpec("global_fifo_with_resident_hits", "none", enforce_capacity=False),
 }
@@ -74,8 +70,7 @@ def policy_matrix(inference_splits: tuple[int, ...]) -> tuple[Policy, ...]:
 @dataclass(frozen=True)
 class ComparisonSpec:
     baseline: str
-    oracle: str = "oracle_offline"
-    ablation: str = "oracle_offline_no_prefetch"
+    oracle: str = OFFLINE_ORACLE
 
 
 COMPARISONS = tuple(ComparisonSpec(name) for name in BASELINE_POLICIES)
