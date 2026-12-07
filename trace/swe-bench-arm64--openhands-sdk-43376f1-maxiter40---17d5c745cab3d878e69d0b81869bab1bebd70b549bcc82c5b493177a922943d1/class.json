@@ -1,0 +1,19 @@
+{
+  "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40---17d5c745cab3d878e69d0b81869bab1bebd70b549bcc82c5b493177a922943d1",
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40-observation-masking-keep5",
+  "model": "openai/deepseek-flash",
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b",
+  "trace_ids": [
+    "batch-20261203-122504-swe-observation-masking-swe-bench-01",
+    "batch-20261203-122504-swe-observation-masking-swe-bench-02",
+    "batch-20261203-122504-swe-observation-masking-swe-bench-03",
+    "batch-20261203-122504-swe-observation-masking-swe-bench-04",
+    "batch-20261203-122504-swe-observation-masking-swe-bench-05"
+  ],
+  "shared_prefix": {
+    "status": "exact",
+    "tokens": 2989,
+    "sha256": "0ee56e9a9c23c8586ab8ca23c00c158a9ea4f14c6d376930041a1d52834a15c8"
+  }
+}

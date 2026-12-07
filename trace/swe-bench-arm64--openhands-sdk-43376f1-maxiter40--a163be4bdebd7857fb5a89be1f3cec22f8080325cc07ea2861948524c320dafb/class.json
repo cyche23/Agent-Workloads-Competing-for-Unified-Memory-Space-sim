@@ -1,0 +1,19 @@
+{
+  "class_id": "swe-bench-arm64--openhands-sdk-43376f1-maxiter40--a163be4bdebd7857fb5a89be1f3cec22f8080325cc07ea2861948524c320dafb",
+  "tool_environment_id": "swe-bench-arm64",
+  "agent_harness_id": "openhands-sdk-43376f1-maxiter40",
+  "model": "openai/deepseek-flash",
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b",
+  "trace_ids": [
+    "batch-20261202-2320-r2-swe-bench-01",
+    "batch-20261202-2320-r2-swe-bench-02",
+    "batch-20261202-2320-r2-swe-bench-03",
+    "batch-20261202-2320-r3-swe-bench-04",
+    "batch-20261202-2320-r3-swe-bench-05"
+  ],
+  "shared_prefix": {
+    "status": "exact",
+    "tokens": 2989,
+    "sha256": "e51ea3cc49cc83022cd23454da83e608fb8f1e182e9a162842aceabfdb2cf0f9"
+  }
+}

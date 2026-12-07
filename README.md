@@ -34,13 +34,15 @@ CLI 与 Python API 使用同一套默认值和校验。仍支持 `CONFIG = Exper
 
 ## 接入其他轨迹
 
-仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。当前数据集共 23 条 trace、4 个类别，包括普通 SWE、observation masking SWE、Terminal 和 OSWorld。等比例混合样例使用普通 SWE、Terminal、OSWorld；masking SWE 有独立配置。 [数据契约](trace/FORMAT.md)
+仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。当前数据集共 18 条 trace、4 个类别，包括普通 SWE、observation masking SWE 和 Terminal。等比例混合样例使用普通 SWE、Terminal；masking SWE 有独立配置。 [数据契约](trace/FORMAT.md)
+
+已删除 20 条后续轮次 `prefix_tokens` 缺失的旧 trace，并从 `/root/trace/datasets/batch-20261206-162140-openhands-warmup-prefix` 导入 15 条 `token_match` trace（普通 SWE、masking SWE、Terminal 各 5 条），保留原有 3 条 `provider_cache_proxy` SWE trace。全部 515 轮推理均有 `prefix_tokens` 数值；其中 400 轮来自精确 token 匹配数据，115 轮来自缓存命中数代理数据。新导入的三类首轮共享前缀均为 `exact`，保留的旧 SWE 类仍为 `missing_token_ids`。OSWorld 的 5 条旧 trace 已移除，当前不提供 OSWorld 样例配方。
 
 本机 `~/trace` 导出仓库提供 `agent_trace.Recorder`、离线写入 API，以及 `export`、`validate` 和 `convert-openhands` 命令。在 workload 文件中用 `Sources(dataset=Path("/绝对路径/数据集"))` 配置导出的数据集；相对路径以该 workload 文件所在目录为基准。可用 `class_ids` 筛选类别并保留数据集顺序，或用 `trace_ids=("run-b", "run-a")` 明确选择和排序轨迹。两者同时指定时，轨迹必须属于所选类别。仿真输出的 `sources.json` 记录分类和共享前缀。
 
 ## 混合 workload 配置与批量实验
 
-[workloads/balanced.py](workloads/balanced.py) 给出三类等比例配置。`sources` 定义可选 trace 的全集；`groups` 用名称、权重与筛选条件定义互不重叠的候选池：
+[workloads/balanced.py](workloads/balanced.py) 给出普通 SWE 与 Terminal 两类等比例配置。`sources` 定义可选 trace 的全集；`groups` 用名称、权重与筛选条件定义互不重叠的候选池：
 
 ```python
 from pathlib import Path
@@ -62,7 +64,7 @@ WORKLOAD = WorkloadConfig(
 
 每个组还可用 `class_ids`、`trace_ids` 筛选，与 `match` 取交集。`match` 支持 `tool_environment_id`、`agent_harness_id`、`model` 的精确匹配。分组不设置筛选条件时使用整个来源池。候选顺序沿用 `Sources` 的加载顺序；未知 ID、空池和组间 trace 重叠均报错，包括权重为零的组。权重必须有限、非负且至少一项为正。
 
-比例通过最大余数法转为任务数量，同余数按分组配置顺序分配。`balanced` 在并发度 4/6/8 下分别分配 2/1/1、2/2/2、3/3/2；小并发时部分组可能为零。各 seed 使用相同组成，组内均匀随机抽样后再打乱任务顺序。默认放回，适合超出 trace 数量的并发实验；`replacement=False` 时每条 trace 在单个 workload 中最多出现一次，配额超出候选池大小即报错。
+比例通过最大余数法转为任务数量，同余数按分组配置顺序分配。`balanced` 在并发度 4/6/8 下分别分配 2/2、3/3、4/4；小并发时部分组可能为零。各 seed 使用相同组成，组内均匀随机抽样后再打乱任务顺序。默认放回，适合超出 trace 数量的并发实验；`replacement=False` 时每条 trace 在单个 workload 中最多出现一次，配额超出候选池大小即报错。
 
 采样版本、seed、并发度及分组名称决定随机流，不受 workers、quick/full 或执行顺序影响。不同并发度独立采样，不保证低并发任务是高并发任务的子集。所有策略共用同一份采样结果。
 
@@ -75,7 +77,7 @@ python -m sim run --config experiment_config.py \
 
 预览写出 `config.json`、`sources.json`、`traces.json`、`workloads.json`、`plan.json`，`status.json` 为 `planned`，不执行仿真或 Oracle，无需安装 CP-SAT。正式运行使用新的输出目录并去掉 `--dry-run`。`--quick` 仍只保留第一个 seed，不缩减 Oracle 搜索预算。
 
-六份样例为 `swe.py`、`swe_masking.py`、`terminal.py`、`osworld.py`、`balanced.py`、`swe_heavy.py`，最后一份使用 3:1:1 比例。可以复用系统配置逐份运行：
+六份样例为 `swe.py`、`swe_masking.py`、`terminal.py`、`balanced.py`、`swe_heavy.py`、`swe_three_traces.py`。`swe_heavy.py` 使用普通 SWE 与 Terminal 的 3:1 比例；`swe_three_traces.py` 仅选择保留的 3 条代理统计 SWE trace。可以复用系统配置逐份运行：
 
 ```bash
 batch_dir="results/mixed-$(date +%Y%m%d-%H%M%S)"

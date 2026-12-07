@@ -111,9 +111,9 @@ class SamplingTests(unittest.TestCase):
             self.assertFalse((out / "events.jsonl.gz").exists())
             self.assertFalse((out / "runs.csv").exists())
             manifest = json.loads((out / "plan.json").read_text())
-            self.assertEqual(list(manifest["group_counts_by_concurrency"]["4"].values()), [2, 1, 1])
-            self.assertEqual(list(manifest["group_counts_by_concurrency"]["6"].values()), [2, 2, 2])
-            self.assertEqual(list(manifest["group_counts_by_concurrency"]["8"].values()), [3, 3, 2])
+            self.assertEqual(list(manifest["group_counts_by_concurrency"]["4"].values()), [2, 2])
+            self.assertEqual(list(manifest["group_counts_by_concurrency"]["6"].values()), [3, 3])
+            self.assertEqual(list(manifest["group_counts_by_concurrency"]["8"].values()), [4, 4])
             sources = json.loads((out / "sources.json").read_text())
             self.assertEqual(len(sources["workload_sha256"]), 64)
         # Relative dataset paths are resolved against the workload file, independent of cwd.
@@ -163,7 +163,7 @@ class SamplingTests(unittest.TestCase):
             with (out / "agents.csv").open() as stream:
                 rows = list(csv.DictReader(stream))
             self.assertEqual(len(rows), 15)
-            self.assertEqual({row["group"] for row in rows}, {"swe", "terminal", "osworld"})
+            self.assertEqual({row["group"] for row in rows}, {"swe", "terminal"})
             for case_id in {row["case_id"] for row in rows}:
                 actual = [(r["job_id"], r["instance"], r["group"], r["class_id"])
                           for r in rows if r["case_id"] == case_id]
