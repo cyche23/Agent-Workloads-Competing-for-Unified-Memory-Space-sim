@@ -116,7 +116,7 @@ class Simulator:
         self.events: list[tuple[int, int, int, Callable, tuple]] = []
         queues = ("global",) if policy.global_queue else SIDES
         self.waiting: dict[Queue, deque[Request]] = {key: deque() for key in queues}
-        self.reclaims: dict[Queue, Reclaim] = {}
+        self.reclaims: dict[int, Reclaim] = {}
         self.resident: Counter = Counter()
         self.reserved: Counter = Counter()
         self.held: Counter = Counter()
@@ -166,6 +166,9 @@ class Simulator:
         for side in SIDES:
             values = self.resident[side], self.reserved[side], self.held[side]
             assert min(values) >= 0
+            assert self.held[side] == sum(
+                reclaim.held for reclaim in self.reclaims.values() if reclaim.request.side == side
+            )
         kv, tool = self.charged("kv"), self.charged("tool")
         actual = self.resident["kv"] + self.resident["tool"]
         if self.policy.spec.enforce_capacity:
@@ -270,17 +273,24 @@ class Simulator:
             self.start_program(self.program_queue[0])
         self.admit_requests()
 
+    def pending_requests(self, key: Queue) -> deque[Request]:
+        """FIFO frontier excluding requests already served by an in-flight reclaim."""
+        return deque(request for request in self.waiting[key] if request.order not in self.reclaims)
+
     def admit_requests(self, choose: Callable[[deque[Request], Request | None], bool | None] | None = None) -> None:
         if self.policy.global_queue:
-            queue = self.waiting["global"]
-            while queue:
+            while self.waiting["global"]:
+                ready = sorted(
+                    (reclaim for reclaim in self.reclaims.values() if not reclaim.remaining),
+                    key=lambda reclaim: reclaim.request.order,
+                )
+                for reclaim in ready:
+                    self.try_admit(reclaim.request)
+                queue = self.pending_requests("global")
+                if not queue:
+                    return
                 head = queue[0]
                 self.mark_head(head)
-                reclaim = self.reclaims.get("global")
-                if reclaim is not None:
-                    if self.advance_reclaim(queue, reclaim):
-                        continue
-                    return
                 hit = self.resident_hit(queue)
                 if choose is not None:
                     decision = choose(queue, hit)
@@ -325,10 +335,10 @@ class Simulator:
     def prefix_tokens(self, job: Job) -> int:
         return int(job.round.prefix * self.profile.prefix_fraction)
 
-    def resident_hit(self, queue: deque[Request], *, exclude: Request | None = None) -> Request | None:
+    def resident_hit(self, queue: deque[Request]) -> Request | None:
         free = self.free_bytes()
         for request in islice(queue, 1, None):
-            if request is exclude:
+            if request.order in self.reclaims:
                 continue
             job, side = request.job, request.side
             slot = job.slots[side]
@@ -344,33 +354,18 @@ class Simulator:
                 return request
         return None
 
-    def advance_reclaim(self, queue: deque[Request], reclaim: Reclaim) -> bool:
-        if not reclaim.remaining:
-            return self.try_admit(reclaim.request)
-        hit = self.resident_hit(queue, exclude=reclaim.request)
-        if hit is not None:
-            self.start_request(hit, self.target(hit), bypass=True)
-            return True
-        return False
-
     def try_admit(self, request: Request) -> bool:
         job, side = request.job, request.side
         key = self.queue_for(side)
-        if self.waiting[key][0] is request:
-            self.mark_head(request)
         slot = job.slots[side]
-        if key in self.reclaims:
-            reclaim = self.reclaims[key]
-            assert reclaim.request is request
+        reclaim = self.reclaims.get(request.order)
+        if reclaim is not None:
             if reclaim.remaining:
                 return False
-            assert reclaim.held == reclaim.needed
-            self.held[side] -= reclaim.held
-            del self.reclaims[key]
-            target = self.target(request)
-            assert slot.state != "evicting" and target - slot.resident <= self.free_bytes()
-            self.start_request(request, target, oracle_bypass=reclaim.oracle_bypass)
+            self.start_request(request, self.target(request), oracle_bypass=reclaim.oracle_bypass)
             return True
+        if self.pending_requests(key)[0] is request:
+            self.mark_head(request)
         target = self.target(request)
         if not self.policy.spec.enforce_capacity:
             self.start_request(request, target)
@@ -381,7 +376,7 @@ class Simulator:
         side_free = cap - self.charged(side) if self.caps is not None else total_free
         needed = max(0, target - slot.resident)
         if target > cap:
-            self.waiting[key].popleft()
+            self.waiting[key].remove(request)
             stranded = self.caps is not None and needed <= total_free
             if stranded:
                 job.counts[f"{side}_partition_blocked_requests"] += 1
@@ -442,10 +437,12 @@ class Simulator:
     def eviction_candidates(self, request: Request) -> list[tuple[Job, Side]]:
         job, side = request.job, request.side
         eligible_sides = SIDES if self.policy.global_queue else (side,)
+        protected = {(reclaim.request.job.id, reclaim.request.side) for reclaim in self.reclaims.values()}
         # Sorting is stable, so equal per-agent timestamps use SIDES order.
         return sorted(
             ((other, victim_side) for other in self.jobs for victim_side in eligible_sides
              if (other is not job or victim_side != side)
+             and (other.id, victim_side) not in protected
              and other.slots[victim_side].state == "idle" and other.slots[victim_side].resident),
             key=lambda candidate: (candidate[0].slots[candidate[1]].last_used, candidate[0].id),
         )
@@ -528,14 +525,19 @@ class Simulator:
         parked: set[int] = set()
 
         def admit() -> None:
-            queue = snapshot.waiting["global"]
-            while queue:
+            while snapshot.waiting["global"]:
+                ready = sorted(
+                    (reclaim for reclaim in snapshot.reclaims.values()
+                     if not reclaim.remaining and reclaim.request.job.id not in parked),
+                    key=lambda reclaim: reclaim.request.order,
+                )
+                for reclaim in ready:
+                    snapshot.try_admit(reclaim.request)
+                queue = snapshot.pending_requests("global")
+                if not queue:
+                    break
                 head = queue[0]
-                reclaim = snapshot.reclaims.get("global")
-                if reclaim is not None and not reclaim.remaining and head.job.id not in parked:
-                    snapshot.try_admit(head)
-                    continue
-                # Keep the actual head as the FIFO barrier, but never let a
+                # Keep the pending frontier as the FIFO barrier, but never let a
                 # previously blocked request bypass after natural memory release.
                 eligible = deque([head])
                 eligible.extend(request for request in islice(queue, 1, None) if request.job.id not in parked)
@@ -543,7 +545,7 @@ class Simulator:
                 if hit is not None:
                     snapshot.start_request(hit, snapshot.target(hit), bypass=True)
                     continue
-                if reclaim is not None or head.job.id in parked:
+                if head.job.id in parked:
                     break
                 slot = head.job.slots[head.side]
                 target = snapshot.target(head)
@@ -556,7 +558,7 @@ class Simulator:
                 return
             # Exhaust same-time events and immediately admissible work before
             # freezing all remaining FIFO/capacity/eviction admission barriers.
-            for request in queue:
+            for request in snapshot.waiting["global"]:
                 parked.add(request.job.id)
                 other_side: Side = "tool" if request.side == "kv" else "kv"
                 identity = (request.job.id, other_side)
@@ -575,7 +577,13 @@ class Simulator:
     ) -> None:
         job, side = request.job, request.side
         key = self.queue_for(side)
-        assert key not in self.reclaims and 0 <= side_free < needed
+        assert request.order not in self.reclaims and 0 <= side_free < needed
+        assert request in self.waiting[key]
+        if not self.policy.global_queue:
+            assert not any(reclaim.request.side == side for reclaim in self.reclaims.values())
+        candidates = {(victim.id, victim_side) for victim, victim_side in self.eviction_candidates(request)}
+        assert len({(victim.id, victim_side) for victim, victim_side in selected}) == len(selected)
+        assert all((victim.id, victim_side) in candidates for victim, victim_side in selected)
         shortfall = needed - side_free
         token_bytes = self.profile.kv_bytes_per_token
         evictions = []
@@ -588,7 +596,7 @@ class Simulator:
             shortfall -= release
         assert shortfall <= 0
         reclaim = Reclaim(request, needed, len(selected), side_free, oracle_bypass)
-        self.reclaims[key] = reclaim
+        self.reclaims[request.order] = reclaim
         self.held[side] += reclaim.held
         self.record(
             "reclaim_start", job, side=side, request_order=request.order, needed_bytes=needed,
@@ -605,15 +613,23 @@ class Simulator:
         job, side = request.job, request.side
         queue = self.waiting[self.queue_for(side)]
         assert not (bypass and oracle_bypass)
+        reclaim = self.reclaims.get(request.order)
+        if reclaim is not None:
+            assert not bypass and oracle_bypass == reclaim.oracle_bypass
+            assert not reclaim.remaining and reclaim.held == reclaim.needed
+            self.held[side] -= reclaim.held
+            del self.reclaims[request.order]
+        elif not (bypass or oracle_bypass):
+            assert self.pending_requests(self.queue_for(side))[0] is request
         if bypass or oracle_bypass:
-            assert queue[0] is not request
-            queue.remove(request)
+            if reclaim is None:
+                assert self.pending_requests(self.queue_for(side))[0] is not request
             counter = "oracle_bypass_admits" if oracle_bypass else "resident_bypass_admits"
             job.counts[counter] += 1
-        else:
-            head = queue.popleft()
-            assert head is request
+        queue.remove(request)
         slot = job.slots[side]
+        assert slot.state != "evicting"
+        assert not self.policy.spec.enforce_capacity or target - slot.resident <= self.free_bytes()
         old_state, old_resident = slot.state, slot.resident
         self.record(
             "admit", job, side=side, prior_state=old_state, target_bytes=target,
@@ -633,6 +649,8 @@ class Simulator:
     ) -> None:
         slot = job.slots[side]
         assert slot.state == "idle" and slot.resident and not slot.reserved
+        assert not any(reclaim.request.job is job and reclaim.request.side == side
+                       for reclaim in self.reclaims.values())
         release = slot.resident if release_bytes is None else release_bytes
         assert 0 < release <= slot.resident
         if side == "kv":

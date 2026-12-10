@@ -39,6 +39,37 @@ class OfflineOracleTests(unittest.TestCase):
         self.assertEqual(admits, [(job_id, 0) for job_id in (1, 2, 3, 4)])
         self.assertEqual(completion_signature(candidate.result), completion_signature(shared))
 
+    def test_oracle_search_and_replay_support_overlapping_reclaims(self):
+        idle_tool = Trace("idle_tool", (Round(0, 0, tool_ns=ticks(0.1)), Round(0, 20)), 4, 4)
+        idle_kv = Trace("idle_kv", (Round(4, 0, tool_ns=ticks(10)), Round(4, 0, prefix=4)), 1, 1)
+        newcomer = Trace("newcomer", (Round(4, 0),))
+        arrivals = (Arrival(1, idle_tool), Arrival(2, idle_kv),
+                    Arrival(3, newcomer, ticks(1)), Arrival(4, newcomer, ticks(1.05)))
+        device = profile(30, prefill_tps=(10,), kv_evict_s=0.2, tool_save_s=0.25,
+                         tool_write_s=0.3, tool_release_s=0.2)
+        policy = Policy(OFFLINE_ORACLE)
+        shared = Simulator(device, Policy("shared"), arrivals).run()
+        events = []
+        initial = search_variant(device, arrivals, policy, budget=1, log=events.append)
+        self.assertEqual(completion_signature(initial.result), completion_signature(shared))
+        starts = [row for row in events if row["event"] == "reclaim_start"]
+        self.assertEqual([(row["job_id"], row["at_ns"]) for row in starts],
+                         [(3, ticks(1)), (4, ticks(1.05))])
+        admits = [row for row in events if row["event"] == "admit" and row["job_id"] in (3, 4)]
+        self.assertEqual([(row["job_id"], row["at_ns"]) for row in admits],
+                         [(4, ticks(1.25)), (3, ticks(1.75))])
+        self.assertTrue(all(not row.get("oracle_bypass", False) for row in admits))
+
+        candidate, _ = search_variant(device, arrivals, policy, budget=32, replay=False)
+        first_events, second_events = [], []
+        first = replay_selected(Simulator(device, policy, arrivals, first_events.append), candidate)
+        second = replay_selected(Simulator(device, policy, arrivals, second_events.append), candidate)
+        self.assertEqual(completion_signature(first), candidate.signature)
+        self.assertEqual(first, second)
+        self.assertEqual(first_events, second_events)
+        self.assertTrue(all(job.outcome == "completed" for job in first.jobs))
+        self.assertLessEqual(total_flow_ns(first), total_flow_ns(shared))
+
     def test_offline_comparisons_select_fixed_split_and_track_incomplete_baselines(self):
         traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
         config = Experiment(

@@ -37,6 +37,15 @@ def window(prompt, output, duration, prefix=0):
     return Round(prompt, output, prefix, ticks(duration), (call,))
 
 
+def parallel_arrivals(*, together=False, requesting_tools=False):
+    idle_tool = Trace("idle_tool", (window(0, 0, 0.1), Round(0, 20)), 4, 4)
+    idle_kv = Trace("idle_kv", (window(4, 0, 10), Round(4, 0, 4)), 1, 1)
+    newcomer = (Trace("newcomer", (window(4, 0, 1),), 1, 1)
+                if requesting_tools else Trace("newcomer", (Round(4, 0),)))
+    return (Arrival(1, idle_tool), Arrival(2, idle_kv),
+            Arrival(3, newcomer, ticks(1)), Arrival(4, newcomer, ticks(1 if together else 1.05)))
+
+
 class SimulatorTests(unittest.TestCase):
     def run_case(self, config, policy, *arrivals):
         self.log = []
@@ -268,6 +277,71 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(admitted["at_ns"], releases[-1]["at_ns"])
         self.assertEqual(admitted["request_order"], reclaim["request_order"])
         self.assertEqual(result.counters["kv_request_tool_evictions"], 1)
+
+    def test_global_reclaims_overlap_and_admit_in_completion_order(self):
+        for policy in (Policy("shared"), Policy(BELADY_ORACLE)):
+            with self.subTest(policy=policy.name):
+                result = self.run_case(profile(30), policy, *parallel_arrivals())
+                starts = self.events("reclaim_start")
+                self.assertEqual([(row["job_id"], row["at_ns"]) for row in starts],
+                                 [(3, ticks(1)), (4, ticks(1.05))])
+                self.assertEqual([row["victims"] for row in starts],
+                                 [[{"job_id": 1, "side": "tool"}], [{"job_id": 2, "side": "kv"}]])
+                admits = [row for row in self.events("admit") if row["job_id"] in (3, 4)]
+                self.assertEqual([(row["job_id"], row["at_ns"]) for row in admits],
+                                 [(4, ticks(1.25)), (3, ticks(1.75))])
+                for row in admits:
+                    self.assertEqual(row["tail_wait_ns"], 0)
+                    self.assertFalse(row["resident_bypass"])
+                    self.assertFalse(row.get("oracle_bypass", False))
+                self.assertEqual(result.jobs[2].counts["fifo_head_wait_ns"], ticks(0.75))
+                self.assertEqual(result.jobs[3].counts["fifo_head_wait_ns"], ticks(0.2))
+                for job in result.jobs:
+                    self.assertEqual(job.outcome, "completed")
+                    self.assertEqual(job.counts["fifo_tail_wait_ns"] + job.counts["fifo_head_wait_ns"],
+                                     job.times["kv_memory_wait"] + job.times["tool_memory_wait"])
+                events = self.log
+                self.assertEqual(self.run_case(profile(30), policy, *parallel_arrivals()), result)
+                self.assertEqual(self.log, events)
+
+    def test_parallel_reclaims_complete_at_same_time_in_request_order(self):
+        for duration in (0, 0.2):
+            with self.subTest(duration=duration):
+                self.run_case(profile(30, kv_evict_s=duration, tool_save_s=0,
+                                      tool_write_s=0, tool_release_s=duration),
+                              Policy("shared"), *parallel_arrivals(together=True))
+                starts = self.events("reclaim_start")
+                self.assertEqual([row["job_id"] for row in starts], [3, 4])
+                self.assertEqual([row["at_ns"] for row in starts], [ticks(1)] * 2)
+                admits = [row for row in self.events("admit") if row["job_id"] in (3, 4)]
+                self.assertEqual([row["job_id"] for row in admits], [3, 4])
+                self.assertEqual([row["at_ns"] for row in admits], [ticks(1 + duration)] * 2)
+
+    def test_over_cap_request_behind_inflight_reclaims_does_not_remove_their_owners(self):
+        arrivals = parallel_arrivals() + (Arrival(5, Trace("too_big", (Round(31, 0),)), ticks(1.1)),)
+        result = self.run_case(profile(30), Policy("shared"), *arrivals)
+        self.assertEqual(result.jobs[4].outcome, "kv_allocation_exceeds_cap")
+        self.assertEqual(result.jobs[4].terminal_at, ticks(1.1))
+        self.assertTrue(all(job.outcome == "completed" for job in result.jobs[:4]))
+        self.assertEqual(len(self.events("reclaim_start")), 2)
+
+    def test_belady_forecast_copies_multiple_inflight_reclaims_and_preserves_barriers(self):
+        rows = []
+        sim = Simulator(profile(30), Policy(BELADY_ORACLE),
+                        parallel_arrivals(requesting_tools=True), rows.append)
+        self.assertFalse(sim.replay(until=ticks(1.1)))
+        self.assertEqual(len(sim.reclaims), 2)
+        before = (list(rows), list(sim.events), dict(sim.held), dict(sim.counters))
+        with patch.object(Simulator, "start_eviction", side_effect=AssertionError("forecast evicted")):
+            prediction = sim._forecast_submissions({(3, "tool"), (4, "tool"), (2, "kv")})
+        self.assertEqual(prediction[3, "tool"].state, "blocked")
+        self.assertEqual(prediction[4, "tool"].state, "blocked")
+        self.assertEqual(prediction[2, "kv"].state, "known")
+        self.assertEqual(prediction[2, "kv"].submitted_at, ticks(10.4))
+        self.assertEqual((rows, sim.events, dict(sim.held), dict(sim.counters)), before)
+        self.assertEqual([reclaim.remaining for reclaim in sim.reclaims.values()], [1, 1])
+        self.assertEqual(sim.jobs[0].slots["tool"].state, "evicting")
+        self.assertEqual(sim.jobs[1].slots["kv"].state, "evicting")
 
     def test_belady_ranks_both_sides_then_reclaims_only_the_kv_shortfall(self):
         idle_tool = Trace("idle_tool", (window(4, 0, 1), window(0, 6, 1)), 4, 4)
@@ -515,7 +589,7 @@ class SimulatorTests(unittest.TestCase):
         prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
         self.assertEqual(prediction.state, "blocked")
         self.assertEqual(sim.jobs[0].slots["kv"].state, "evicting")
-        self.assertEqual(sim.reclaims["global"].remaining, 1)
+        self.assertEqual(sim.reclaims[sim.waiting["global"][0].order].remaining, 1)
 
     def test_fifo_blocks_a_smaller_cold_request_behind_head(self):
         anchor = Trace("anchor", (Round(0, 8),))
@@ -611,6 +685,117 @@ class SimulatorTests(unittest.TestCase):
                 second = self.run_case(profile(17), Policy(name), *arrivals)
                 self.assertEqual(self.log, log)
                 self.assertEqual(first, second)
+
+
+class ParallelReclaimAccountingTests(unittest.TestCase):
+    def make_sim(self, capacity, *traces, policy=Policy("shared")):
+        self.rows = []
+        sim = Simulator(profile(capacity), policy,
+                        tuple(Arrival(i, trace) for i, trace in enumerate(traces, 1)), self.rows.append)
+        # Start at a controlled admission boundary with explicitly resident objects.
+        sim.events.clear()
+        return sim
+
+    def test_application_side_is_protected_but_other_side_can_be_reclaimed(self):
+        for side, other_side in (("kv", "tool"), ("tool", "kv")):
+            with self.subTest(side=side):
+                owner = Trace("owner", (window(6, 0, 1, 4),), 4, 6)
+                victim = Trace("victim", (Round(0, 1),), 4, 4)
+                newcomer = Trace("newcomer", (Round(2, 0),))
+                cold = Trace("cold", (Round(1, 0),))
+                sim = self.make_sim(10, owner, victim, newcomer, cold)
+                sim.set_slot(sim.jobs[0], side, "idle", 4)
+                sim.set_slot(sim.jobs[0], other_side, "idle", 2)
+                sim.jobs[0].slots[other_side].last_used = 1
+                sim.set_slot(sim.jobs[1], "tool", "idle", 4)
+                sim.submit(sim.jobs[0], side)
+                sim.submit(sim.jobs[2], "kv")
+                sim.submit(sim.jobs[3], "kv")
+                sim.admit_requests()
+                self.assertEqual(len(sim.reclaims), 2)
+                self.assertEqual(sim.jobs[0].slots[side].state, "idle")
+                self.assertEqual(sim.jobs[0].slots[other_side].state, "evicting")
+                evictions = [row for row in self.rows if row["event"] == "evict_start"]
+                self.assertEqual([(row["job_id"], row["side"]) for row in evictions],
+                                 [(2, "tool"), (1, other_side)])
+                self.assertFalse(sim.replay(until=ticks(0.8)))
+                cold_admit, = [row for row in self.rows if row["event"] == "admit" and row["job_id"] == 4]
+                self.assertEqual(cold_admit["at_ns"], ticks(0.75 if side == "kv" else 0.4))
+                self.assertFalse(cold_admit["resident_bypass"])
+                self.assertFalse(cold_admit.get("oracle_bypass", False))
+                if side == "kv":
+                    writes = [row for row in self.rows if row["event"] == "checkpoint_io_enqueue"]
+                    self.assertEqual([row["start_ns"] for row in writes], [ticks(0.25), ticks(0.55)])
+                    self.assertEqual([row["end_ns"] for row in writes], [ticks(0.55), ticks(0.85)])
+                    self.assertEqual(len(sim.reclaims), 1)
+
+    def test_unfundable_frontier_blocks_smaller_request_while_reclaim_is_active(self):
+        owner = Trace("owner", (Round(6, 0, 4),), 2, 2)
+        victim = Trace("victim", (Round(0, 1),), 4, 4)
+        head = Trace("head", (Round(3, 0),))
+        tail = Trace("tail", (Round(1, 0),))
+        sim = self.make_sim(10, owner, victim, head, tail)
+        sim.set_slot(sim.jobs[0], "kv", "idle", 4)
+        sim.set_slot(sim.jobs[0], "tool", "idle", 2)
+        sim.jobs[0].slots["tool"].last_used = 1
+        sim.set_slot(sim.jobs[1], "tool", "idle", 4)
+        for job in (sim.jobs[0], sim.jobs[2], sim.jobs[3]):
+            sim.submit(job, "kv")
+        sim.admit_requests()
+        self.assertEqual(len(sim.reclaims), 1)
+        self.assertEqual([request.job.id for request in sim.pending_requests("global")], [3, 4])
+        self.assertEqual(sim.jobs[0].slots["tool"].state, "idle")
+        self.assertEqual([row["job_id"] for row in self.rows if row["event"] == "queue_head"], [1, 3])
+        self.assertFalse(any(row["event"] == "admit" for row in self.rows))
+
+    def test_mixed_side_holds_are_isolated_and_natural_release_does_not_admit_early(self):
+        kv = Trace("kv", (Round(4, 0),))
+        tool = Trace("tool", (Round(0, 1),), 4, 4)
+        requester = Trace("requester", (Round(8, 0),))
+        short_tool = Trace("short_tool", (window(0, 0, 0.1),), 2, 2)
+        sim = self.make_sim(14, kv, tool, kv, requester, short_tool)
+        for index, side in ((0, "kv"), (1, "tool"), (2, "kv")):
+            sim.set_slot(sim.jobs[index], side, "idle", 4)
+            sim.jobs[index].slots[side].last_used = index
+        sim.submit(sim.jobs[3], "kv")
+        sim.submit(sim.jobs[4], "tool")
+        sim.admit_requests()
+        first, second = sim.reclaims.values()
+        self.assertEqual((first.held, second.held), (2, 0))
+        self.assertEqual((first.remaining, second.remaining), (2, 1))
+        self.assertEqual(sim.free_bytes(), 0)
+        self.assertFalse(sim.replay(until=ticks(0.25)))
+        self.assertEqual((sim.held["kv"], sim.held["tool"]), (6, 0))
+        self.assertEqual(sim.jobs[2].slots["kv"].resident, 2)
+        self.assertEqual(first.remaining, 1)
+        self.assertFalse(sim.replay(until=ticks(0.5)))
+        self.assertEqual(sim.free_bytes(), 2)
+        self.assertEqual(first.held + sim.free_bytes(), first.needed)
+        self.assertIn(first.request.order, sim.reclaims)
+        self.assertFalse(any(row["event"] == "admit" and row["job_id"] == 4 for row in self.rows))
+        self.assertFalse(sim.replay(until=ticks(0.75)))
+        admit, = [row for row in self.rows if row["event"] == "admit" and row["job_id"] == 4]
+        self.assertEqual(admit["at_ns"], ticks(0.75))
+        self.assertEqual((sim.held["kv"], sim.held["tool"]), (0, 0))
+        self.assertFalse(sim.reclaims)
+        self.assertEqual(sim.free_bytes(), 4)
+
+    def test_fixed_partition_still_serializes_reclaims_on_the_same_side(self):
+        victim = Trace("victim", (Round(4, 0),))
+        newcomer = Trace("newcomer", (Round(2, 0),))
+        sim = self.make_sim(20, victim, victim, newcomer, newcomer, policy=Policy("fixed", 50))
+        sim.set_slot(sim.jobs[0], "kv", "idle", 6)
+        sim.set_slot(sim.jobs[1], "kv", "idle", 4)
+        for job in sim.jobs[2:]:
+            sim.submit(job, "kv")
+        sim.admit_requests()
+        self.assertEqual(len(sim.reclaims), 1)
+        self.assertEqual([row["job_id"] for row in self.rows if row["event"] == "reclaim_start"], [3])
+        self.assertFalse(sim.replay(until=ticks(0.1)))
+        self.assertEqual(len(sim.reclaims), 1)
+        self.assertFalse(sim.replay(until=ticks(0.25)))
+        starts = [row for row in self.rows if row["event"] == "reclaim_start"]
+        self.assertEqual([(row["job_id"], row["at_ns"]) for row in starts], [(3, 0), (4, ticks(0.2))])
 
 
 if __name__ == "__main__":

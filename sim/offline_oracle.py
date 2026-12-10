@@ -197,6 +197,8 @@ class Controller:
                           oracle_bypass=request is not head and not resident)
 
     def request(self, queue: deque[Request], hit: Request | None) -> bool | None:
+        # The engine supplies the pending FIFO frontier, excluding all requests
+        # already served by a reclaim. Completed reclaims admit independently.
         sim = self.sim
         if self.request_delay_at == sim.now and self.progress_possible():
             return False

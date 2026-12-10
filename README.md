@@ -95,8 +95,9 @@ done
 - 按推理请求 ID 关联工具调用。一轮中重叠的工具区间按时长并集重放。常驻量和峰值分别取有效空闲样本中位数和有效执行样本最大值，也可以提供同一工具环境的实测标定值。迁移后的默认样例保留原批次的采样统计范围。
 - 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。新 token 按配置中的 prefill 和 decode 批吞吐处理。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
 - 工具保留环境常驻量，工作期间占用执行峰值。空闲环境经过保存、写入与释放阶段后才交还 DRAM。恢复预留执行与恢复峰值中的较大值，读盘和恢复可以与其他 agent 的执行重叠。磁盘读写使用同一个 FIFO 通道。历史恢复总时长用于校准，读盘份额是配置代理。
-- 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU。共享池把推理与工具申请放进统一 FIFO，队首容量不足时可按全局 LRU 回收空闲 KV 或工具环境。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放。请求在回收完成后准入，每次 KV 驱逐沿用 `kv_evict_s`。宽预算组使用相同的准入次序。
-- 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀完整驻留或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。冷请求、需要恢复的请求和无法直接容纳的请求按 FIFO 等待。实际申请超限和队列无法继续推进分别记账。
+- 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU，每侧最多一笔回收。共享池把推理与工具申请放进统一 FIFO，按请求顺序直接准入或启动全局回收；已启动回收的请求不再阻挡下一笔普通请求，多笔回收可以同时进行。最早尚未启动回收的请求若无法凑够容量或自身正在被驱逐，仍阻挡后续普通请求。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放，每次 KV 驱逐沿用 `kv_evict_s`。
+- 每笔回收独立预留空闲空间，只在其驱逐实际完成后补入释放的内存，多余部分回到公共空闲空间；其他请求不能使用这笔预留。回收期间保护请求在申请侧已有的驻留，另一侧仍可回收，同一对象不能被同时驱逐。请求等待自己的全部驱逐完成后即可准入，允许后发先至；自然释放的空间不触发提前准入，也不取消已启动的驱逐。工具保存和释放阶段可重叠，磁盘读写仍使用同一个 FIFO 通道。Belady 和离线 Oracle 共用这一并行回收机制。
+- 共享池和宽预算组都允许驻留命中的请求直接准入。所需 KV 前缀完整驻留或工具环境仍在内存时，只要本轮新增用量能放入未预留的额度，请求就可以提前通过。进行中的回收请求不参与驻留命中直通。`head_at_ns` 记录请求首次成为最早尚未启动回收的普通请求的时刻，之前为 FIFO tail wait，之后（含回收过程）为 FIFO head wait；尚未到达该位置便直通或被 Oracle 越序处理的请求可为空，等待时间全部计入 tail wait。两者之和等于内存等待时间。由并行回收正常推进产生的准入不计入驻留命中或 Oracle 越序。实际申请超限和队列无法继续推进分别记账。
 
 ## 驱逐策略与全轨迹 Oracle
 
@@ -118,7 +119,7 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 | 策略 | 作用 |
 | --- | --- |
 | `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
-| `shared` | 使用同预算共享池、统一 FIFO、驻留命中直通和全局 LRU。 |
+| `shared` | 使用同预算共享池，统一 FIFO 启动、并行全局回收、驻留命中直通和全局 LRU。 |
 | `belady_oracle` | 沿用 `shared` 的准入和回收机制，按两侧对象的下一次内存申请选择驱逐顺序；返回时间因另一侧准入阻塞而未知的对象最后按 LRU 回收。 |
 | `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。工具和 KV 恢复由实际请求触发。 |
 | `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
@@ -224,7 +225,7 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
 conda activate aws-py310
-python -m sim run --config experiment_config.py --workload workloads/swe_masking.py --out "$sim_run_dir" --quick
+python -m sim run --config experiment_config.py --workload workloads/swe_three_traces.py --out "$sim_run_dir" --quick
 python -m sim plot-memory \
   --run "$sim_run_dir" \
   --case burst/n8/seed0/fixed90 \
