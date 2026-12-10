@@ -236,6 +236,18 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 
 每个场景与 workload 指纹单独生成面板，再按并发度分组，各柱对应一项策略或一个固定分区比例。柱高为 `agents.csv` 中该组已完成 trace 的 `e2e_s` 算术均值，单位为秒，从原始到达开始计时。若有未完成的 trace，图中标注完成数与提交数。没有完成样本的组标为 `N/A`。同一配置的多份采样可以重复传入 `--run`，同场景、配方指纹、并发度和策略下的每次 trace 重放等权计入均值；不同配方不会合并，旧结果进入独立的旧格式分组。
 
+## 请求吞吐量可视化
+
+使用相同绘图依赖，从已有运行生成推理侧 `inference_throughput.png` 和工具侧 `tool_throughput.png` 两张柱状图，无需重新仿真。两张图沿用时延图的尺寸、场景与 workload 指纹分面、并发度分组、策略配色和图例，纵轴为 `Request throughput (steps/s)`。
+
+```bash
+python -m sim plot-throughput --run "$sim_run_dir" --out "${sim_run_dir}-throughput"
+```
+
+每次运行的推理吞吐量为 `runs.csv` 中的 `rounds_executed / makespan_s`，一次完整推理请求计一个 step。工具吞吐量为 `events.jsonl.gz` 中该 case 的 `tool_finish` 事件数除以同一 `makespan_s`，同一推理轮后的多个工具调用合计一个 step。分母从首个任务到达到最后一个任务终态，包含排队与另一侧执行时间。两侧均统计所有 trace 已完成的步骤，包括最终失败 trace 在失败前完成的步骤；部分失败时标注 trace 完成数/提交数。
+
+`--run` 可重复指定；同场景、workload 指纹、并发度及策略下，每次运行（各 seed、各输入目录）的吞吐量等权取算术均值。不同配方不合并，缺少指纹的历史结果单独分组。零时长运行不参与均值，无有效样本时显示 `N/A`；正时长内完成零步时显示零值。输入必须包含必要 CSV 字段和每个 case 从 `case_start` 到 `drained` 的完整事件日志，否则报错。每次输出到新目录。
+
 ## 扩展实现
 
 | 模块 | 职责 |
@@ -267,4 +279,5 @@ python -m sim plot-memory \
   --case burst/n8/seed0/relaxed \
   --out "${sim_run_dir}-memory"
 python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
+python -m sim plot-throughput --run "$sim_run_dir" --out "${sim_run_dir}-throughput"
 ```

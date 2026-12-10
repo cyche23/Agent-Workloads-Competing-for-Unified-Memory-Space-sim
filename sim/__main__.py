@@ -5,6 +5,7 @@ from .config import load_config, load_workload
 from .experiment import run_experiment
 from .latency_plot import plot_latency
 from .memory_plot import plot_memory
+from .throughput_plot import plot_throughput
 
 
 def main() -> None:
@@ -27,6 +28,10 @@ def main() -> None:
     latency.add_argument("--run", type=Path, action="append", required=True,
                          help="run directory containing agents.csv (repeat for matched samples)")
     latency.add_argument("--out", type=Path, required=True, help="new plot directory")
+    throughput = subcommands.add_parser("plot-throughput", help="compare inference and tool round throughput")
+    throughput.add_argument("--run", type=Path, action="append", required=True,
+                            help="run directory containing runs.csv and events.jsonl.gz (repeatable)")
+    throughput.add_argument("--out", type=Path, required=True, help="new plot directory")
     args = parser.parse_args()
     try:
         if args.command == "plot-memory":
@@ -34,6 +39,9 @@ def main() -> None:
             return
         if args.command == "plot-latency":
             plot_latency(args.run, args.out)
+            return
+        if args.command == "plot-throughput":
+            plot_throughput(args.run, args.out)
             return
         run_experiment(load_config(args.config), args.config, args.out, args.quick,
                        workload=load_workload(args.workload), workload_file=args.workload, dry_run=args.dry_run)
