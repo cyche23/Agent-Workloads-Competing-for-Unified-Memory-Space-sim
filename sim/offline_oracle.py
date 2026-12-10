@@ -2,12 +2,12 @@
 
 from collections import deque
 from dataclasses import dataclass, replace
-from math import ceil
 
-from .config import DEFAULT_ROLLOUTS, Profile, TICKS_PER_SECOND, ticks
+from .config import DEFAULT_ROLLOUTS, Profile, ticks
 from .engine import SIDES, Arrival, EvictionSlice, Job, Request, RunResult, Simulator
 from .policies import OFFLINE_POLICIES, Policy, Side
 from .report import total_flow_ns
+from .timing import Timing
 
 BEAM_WIDTH = 6
 EDITS_PER_LAYER = 4
@@ -57,6 +57,7 @@ class Forecast:
 
 
 def forecasts(profile: Profile, arrivals: tuple[Arrival, ...]) -> dict[int, Forecast]:
+    timing = Timing(profile)
     by_trace = {}
     by_job = {}
     for arrival in arrivals:
@@ -64,11 +65,9 @@ def forecasts(profile: Profile, arrivals: tuple[Arrival, ...]) -> dict[int, Fore
         if trace not in by_trace:
             inference = []
             for i, round_ in enumerate(trace.rounds):
-                reused = int(round_.prefix * profile.prefix_fraction) if i else 0
-                inference.append(
-                    ceil(TICKS_PER_SECOND * (round_.prompt - reused) / profile.prefill_tps[0])
-                    + ceil(TICKS_PER_SECOND * round_.output / profile.decode_tps[0])
-                )
+                reused = timing.reusable_prefix(round_) if i else 0
+                inference.append(timing.single_request_ns(reused, round_.prompt - reused, timing.decode_steps(round_),
+                                                          emits_first=timing.first_from_prefill(round_)))
             remaining = [0] * (len(inference) + 1)
             next_tool = [None] * (len(inference) + 1)
             for i in reversed(range(len(inference))):
@@ -173,7 +172,7 @@ class Controller:
         for job in queue:
             if job is default:
                 continue
-            needed = (job.round.prompt + job.round.output) * sim.profile.kv_bytes_per_token
+            needed = sim.timing.peak_kv_bytes(job.round)
             if needed <= free:
                 options.append((Action("start", job.id, job.turn),
                                 (0, not sim.tool_active_bytes, sim.capacity - free,
@@ -284,10 +283,15 @@ class Controller:
         earlier = forecast.remaining[job.turn] - forecast.remaining[i]
         eta = earlier + forecast.inference[i]
         if job.phase in ("prefill", "decode", "gpu_wait", "reprefill"):
-            rates = self.sim.profile
+            timing = self.sim.timing
             eta -= forecast.inference[job.turn]
-            eta += (ceil(TICKS_PER_SECOND * job.prefill_left / rates.prefill_tps[0])
-                    + ceil(TICKS_PER_SECOND * job.decode_left / rates.decode_tps[0]))
+            prefix = self.sim.resident_tokens(job)
+            emits_first = job.prefill_left > 0 and timing.first_from_prefill(job.round)
+            if timing.resource is not None:
+                eta += timing.single_request_ns(prefix, job.reprefill_tokens, 0, emits_first=False)
+                prefix += job.reprefill_tokens
+            eta += timing.single_request_ns(prefix, job.prefill_left, job.decode_left - emits_first,
+                                            emits_first=emits_first)
         return i, eta
 
     def tool_remaining(self, job: Job) -> int:
@@ -306,11 +310,12 @@ class Controller:
         slot = job.slots["kv"]
         limit = slot.reuse_limit_bytes
         if limit is None:
-            limit = int(job.arrival.trace.rounds[turn].prefix * sim.profile.prefix_fraction) * sim.profile.kv_bytes_per_token
+            limit = sim.timing.reusable_prefix(job.arrival.trace.rounds[turn]) * sim.profile.kv_bytes_per_token
         never = max(0, slot.resident - limit)
         lost = max(0, already_released + release_bytes - never) - max(0, already_released - never)
         tokens = lost // sim.profile.kv_bytes_per_token
-        return ceil(TICKS_PER_SECOND * tokens / sim.profile.prefill_tps[0])
+        retained = max(0, min(limit, slot.resident - already_released - release_bytes)) // sim.profile.kv_bytes_per_token
+        return sim.timing.single_request_ns(retained, tokens, 0, emits_first=False)
 
     def victim_key(
         self, item: tuple[Job, Side], release_bytes: int | None = None, *, already_released: int = 0,

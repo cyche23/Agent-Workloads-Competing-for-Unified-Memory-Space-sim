@@ -13,7 +13,7 @@ PHASES = (
     "reprefill", "tool_restore", "tool_execute", "program_wait",
 )
 JOB_COUNTS = (
-    "rounds_executed", "tool_calls_executed", "prefill_tokens", "decode_tokens",
+    "rounds_executed", "tool_calls_executed", "prefill_tokens", "decode_tokens", "first_tokens_from_prefill",
     "reused_prompt_tokens", "reprefill_tokens", "kv_evictions", "tool_evictions", "tool_restores",
     "kv_partition_blocked_requests", "tool_partition_blocked_requests", "resident_bypass_admits",
     "oracle_bypass_admits", "kv_never_used_evicted_bytes",
@@ -29,6 +29,7 @@ RUN_COUNTS = (
     "max_partition_shortfall_bytes", "tool_request_kv_evictions", "kv_request_tool_evictions",
     "max_active_programs",
 )
+GPU_PHASES = ("prefill", "decode", "reprefill")
 
 
 def planned_work(trace: Trace) -> dict:
@@ -108,6 +109,16 @@ def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
         byte_ns = result.counters.get(f"{metric}_byte_ns", 0)
         run[f"{metric}_byte_ns"] = byte_ns
         run[f"mean_{metric}_utilization"] = byte_ns / budget_time if budget_time else None
+    gpu_ns = sum(result.counters.get(f"{phase}_gpu_ns", 0) for phase in GPU_PHASES)
+    extrapolated_ns = 0
+    for phase in GPU_PHASES:
+        ns = result.counters.get(f"{phase}_extrapolated_gpu_ns", 0)
+        extrapolated_ns += ns
+        run[f"{phase}_extrapolated_batches"] = result.counters.get(f"{phase}_extrapolated_batches", 0)
+        run[f"{phase}_extrapolated_gpu_s"] = seconds(ns)
+        phase_ns = result.counters.get(f"{phase}_gpu_ns", 0)
+        run[f"{phase}_extrapolated_fraction"] = ns / phase_ns if phase_ns else 0.0
+    run["extrapolated_gpu_fraction"] = extrapolated_ns / gpu_ns if gpu_ns else 0.0
     return run, jobs
 
 

@@ -3,10 +3,11 @@
 from dataclasses import dataclass
 from fractions import Fraction
 from heapq import heappop, heappush
-from math import ceil, floor, isfinite
+from math import floor, isfinite
 
 from .config import DEFAULT_SOLVE_S, Profile, TICKS_PER_SECOND
 from .engine import Arrival
+from .timing import Timing
 
 # Projecting real replay intervals to this grid rounds endpoints down. A
 # positive-length grid cell in a projected interval overlaps the original
@@ -32,25 +33,29 @@ class Bound:
 
 
 def workload(profile: Profile, arrivals: tuple[Arrival, ...]) -> tuple[tuple[RoundWork, ...], ...]:
-    # Match the engine's integer decode step times. The tiny prefill discount
-    # covers float division and int-to-float conversion before its upward round.
-    prefill_rate = max(profile.prefill_tps[:profile.max_batch])
-    prefill_token = (Fraction(TICKS_PER_SECOND) / Fraction(prefill_rate)) * (1 - Fraction(1, 2**50))
-    decode_steps = tuple(
-        max(1, ceil(TICKS_PER_SECOND * size / rate))
-        for size, rate in enumerate(profile.decode_tps[:profile.max_batch], 1)
-    )
+    timing = Timing(profile)
+    if timing.resource is None:
+        prefill_rate = max(profile.prefill_tps[:profile.max_batch])
+        prefill_token = Fraction(TICKS_PER_SECOND) / Fraction(prefill_rate)
+        decode_steps = tuple(timing.decode_span_ns(size, 0) for size in range(1, profile.max_batch + 1))
+    else:
+        # Every prefill chunk pays at least its dense compute time, every decode step its weight cost.
+        prefill_token = Fraction(timing.dense_ns_per_token)
+        decode_steps = tuple(timing.decode_band(size)[0] for size in range(1, profile.max_batch + 1))
+    # Discount floating point arithmetic before the engine's upward round.
+    prefill_token *= 1 - Fraction(1, 2**50)
     decode_token = min(Fraction(step, size) for size, step in enumerate(decode_steps, 1))
     jobs = []
     for arrival in arrivals:
         rounds = []
         for i, round_ in enumerate(arrival.trace.rounds):
-            reused = int(round_.prefix * profile.prefix_fraction) if i else 0
+            reused = timing.reusable_prefix(round_) if i else 0
             prefill = (round_.prompt - reused) * prefill_token
+            decode = timing.decode_steps(round_)
             rounds.append(RoundWork(
-                floor(prefill) + round_.output * min(decode_steps),
-                prefill + round_.output * decode_token,
-                (round_.prompt + round_.output) * profile.kv_bytes_per_token,
+                floor(prefill) + decode * min(decode_steps),
+                prefill + decode * decode_token,
+                timing.peak_kv_bytes(round_),
                 round_.tool_ns, arrival.trace.tool_peak,
             ))
         jobs.append(tuple(rounds))

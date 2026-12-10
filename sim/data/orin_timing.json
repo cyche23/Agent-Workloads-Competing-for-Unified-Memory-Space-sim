@@ -1,0 +1,47 @@
+{
+  "calibration_id": "orin-agx-maxn-qwen3-1.7b-bf16/campaign_003/bottleneck-functions-v1",
+  "calibration_accepted": false,
+  "reference_model": {
+    "weight_bytes": 3400000000,
+    "dense_parameters": 1410000000,
+    "attention_flops_per_pair": 229376,
+    "query_tile_tokens": 128
+  },
+  "reference_kv_bytes_per_token": 114688,
+  "prefill_overhead_s": 0.0,
+  "dense_flops_per_s": 18630193548387.098,
+  "causal_s_per_flop": 1.0787422083891565e-15,
+  "prefix_first_s_per_token": 1.0917748141894395e-05,
+  "prefix_extra_s_per_token": 3.11917125716725e-06,
+  "final_s_per_request": 2.243104244760797e-05,
+  "decode_bands": [
+    {
+      "weight_bytes_per_s": 81046274071.56488,
+      "kv_bytes_per_s": 104570664783.37166,
+      "kv_knee_bytes": 1644167168
+    },
+    {
+      "weight_bytes_per_s": 76704555362.46568,
+      "kv_bytes_per_s": 56614005222.84191,
+      "kv_knee_bytes": 2524971008
+    },
+    {
+      "weight_bytes_per_s": 75789291790.1037,
+      "kv_bytes_per_s": 33559243234.7706,
+      "kv_knee_bytes": 2290089984
+    }
+  ],
+  "model": null,
+  "compute_scale": 1.0,
+  "bandwidth_scale": 1.0,
+  "reference_chunks": [
+    512,
+    1024,
+    2048
+  ],
+  "reference_max_batch": 8,
+  "reference_max_context": 40960,
+  "reference_kv_pool_tokens": 105472,
+  "reference_min_prefill_tokens": 16,
+  "reference_min_decode_context": 512
+}

@@ -5,11 +5,11 @@ from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import chain, count, islice
-from math import ceil
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 
-from .config import Profile, TICKS_PER_SECOND, ticks
+from .config import Profile, ticks
 from .policies import BELADY_ORACLE, Policy, Side
+from .timing import Timing
 from .trace import Round, Trace
 
 Queue = Literal["kv", "tool", "global"]
@@ -122,6 +122,7 @@ class Simulator:
         if any(arrival.at_ns < 0 or not arrival.trace.rounds for arrival in arrivals):
             raise ValueError("each arrival needs nonnegative time and at least one round")
         self.profile, self.policy, self.log = profile, policy, log
+        self.timing = Timing(profile)
         self.measure_memory = policy.queues_programs if measure_memory is None else measure_memory
         self.capacity = profile.capacity
         self.caps = policy.caps(self.capacity)
@@ -297,7 +298,7 @@ class Simulator:
     def target(self, request: Request) -> int:
         job, side = request.job, request.side
         if side == "kv":
-            return (job.round.prompt + job.round.output) * self.profile.kv_bytes_per_token
+            return self.timing.peak_kv_bytes(job.round)
         trace = job.arrival.trace
         if job.slots["tool"].state in ("evicted", "evicting"):
             return max(trace.tool_peak, trace.tool_resident, self.profile.restore_peak)
@@ -368,7 +369,7 @@ class Simulator:
                 "tail_wait_ns": tail_wait, "head_wait_ns": head_wait}
 
     def prefix_tokens(self, job: Job) -> int:
-        return int(job.round.prefix * self.profile.prefix_fraction)
+        return self.timing.reusable_prefix(job.round)
 
     def resident_hit(self, queue: deque[Request]) -> Request | None:
         free = self.free_bytes()
@@ -878,13 +879,16 @@ class Simulator:
         delta = tokens * self.profile.kv_bytes_per_token
         self.set_slot(job, "kv", "active", slot.resident + delta, slot.reserved - delta)
 
+    def resident_tokens(self, job: Job) -> int:
+        return job.slots["kv"].resident // self.profile.kv_bytes_per_token
+
     def finish_inference(self, job: Job) -> None:
         slot = job.slots["kv"]
         assert slot.reserved == 0
         self.set_slot(job, "kv", "idle", slot.resident)
         slot.last_used = self.now
         rounds = job.arrival.trace.rounds
-        prefix = int(rounds[job.turn + 1].prefix * self.profile.prefix_fraction) if job.turn + 1 < len(rounds) else 0
+        prefix = self.timing.reusable_prefix(rounds[job.turn + 1]) if job.turn + 1 < len(rounds) else 0
         self.set_kv_reuse_limit(job, prefix * self.profile.kv_bytes_per_token)
         self.record(
             "kv_reuse_classified", job, source_turn=job.turn + 1,
@@ -911,58 +915,95 @@ class Simulator:
         if self.reprefill:
             job = self.reprefill.popleft()
             tokens = job.reprefill_tokens
-            duration = max(1, ceil(TICKS_PER_SECOND * tokens / self.profile.prefill_tps[0]))
             self.gpu_batch = (job,)
+            duration = 0
+            for members in self.timing.prefill_chunks(self.resident_tokens(job), tokens):
+                part_duration = self.timing.prefill_ns(members)
+                if self.timing.prefill_extrapolated(members):
+                    self.count_extrapolated("reprefill", 1, part_duration)
+                duration += part_duration
+                self.after(duration, self.finish_reprefill_chunk, job, members[0][1], tokens)
             self.reprefill_until = self.now + duration
             for pending in chain(self.prefill, self.decode, self.reprefill):
                 pending.counts["gpu_wait_during_reprefill_ns"] += duration
             self.phase(job, "reprefill")
             self.counters["reprefill_gpu_ns"] += duration
             self.record("reprefill_start", job, tokens=tokens, duration_ns=duration)
-            self.after(duration, self.finish_reprefill, job)
         elif self.prefill and (not self.decode or self.last_batch == "decode"):
             self.start_batch("prefill")
         elif self.decode:
             self.start_batch("decode")
 
-    def finish_reprefill(self, job: Job) -> None:
+    def finish_reprefill_chunk(self, job: Job, tokens: int, total: int) -> None:
+        self.grow_kv(job, tokens)
+        job.counts["reprefill_tokens"] += tokens
+        job.reprefill_tokens -= tokens
+        if job.reprefill_tokens:
+            return
         self.gpu_batch = ()
-        self.grow_kv(job, job.reprefill_tokens)
-        job.counts["reprefill_tokens"] += job.reprefill_tokens
-        self.record("reprefill_finish", job, tokens=job.reprefill_tokens)
-        job.reprefill_tokens = 0
+        self.record("reprefill_finish", job, tokens=total)
         self.next_gpu_phase(job)
+
+    def count_extrapolated(self, kind: str, steps: int, duration: int) -> None:
+        self.counters[f"{kind}_extrapolated_batches"] += steps
+        self.counters[f"{kind}_extrapolated_gpu_ns"] += duration
+
+    def prefill_batch(self) -> Iterator[tuple[Job, int]]:
+        budget = self.profile.prefill_chunk_tokens
+        for job in islice(self.prefill, self.profile.max_batch):
+            added = min(job.prefill_left, budget)
+            yield job, added
+            if self.timing.resource is not None:
+                budget -= added
+                if not budget:
+                    break
 
     def start_batch(self, kind: str) -> None:
         queue = self.prefill if kind == "prefill" else self.decode
-        batch = tuple(islice(queue, self.profile.max_batch))
+        if kind == "prefill":
+            batch, tokens = zip(*self.prefill_batch())
+        else:
+            batch = tuple(islice(queue, self.profile.max_batch))
         for job in batch:
             head = queue.popleft()
             assert head is job
             self.phase(job, kind)
         size = len(batch)
+        extrapolated = (0, 0)
         if kind == "prefill":
-            tokens = tuple(min(job.prefill_left, self.profile.prefill_chunk_tokens) for job in batch)
-            duration = max(1, ceil(TICKS_PER_SECOND * sum(tokens) / self.profile.prefill_tps[size - 1]))
+            members = tuple((self.resident_tokens(job), added) for job, added in zip(batch, tokens))
+            finishing = sum(added == job.prefill_left and self.timing.first_from_prefill(job.round)
+                            for job, added in zip(batch, tokens))
+            duration = self.timing.prefill_ns(members, finishing)
+            if self.timing.prefill_extrapolated(members):
+                extrapolated = (1, duration)
             steps = 1
         else:
-            step_ns = max(1, ceil(TICKS_PER_SECOND * size / self.profile.decode_tps[size - 1]))
+            contexts = tuple(self.resident_tokens(job) + 1 for job in batch)
+            total_context = sum(contexts)
             steps = min(job.decode_left for job in batch)
             if self.prefill or self.decode:
                 steps = 1
             elif self.events:
-                # Slice identical decode steps without passing an external event
-                # by more than the first decode step already in flight.
-                steps = min(steps, max(1, (self.events[0][0] - self.now) // step_ns))
-            duration = steps * step_ns
+                steps = self.timing.decode_steps_before(size, total_context, steps, self.events[0][0] - self.now)
+            duration = self.timing.decode_span_ns(size, total_context, steps)
+            extrapolated = self.timing.decode_extrapolated(contexts, steps, duration)
             tokens = (steps,) * size
         self.gpu_batch = batch
         self.last_batch = kind
         self.counters[f"{kind}_batches"] += steps
         self.counters[f"{kind}_gpu_ns"] += duration
         self.counters[f"max_{kind}_batch"] = max(self.counters[f"max_{kind}_batch"], size)
+        if extrapolated[0]:
+            self.count_extrapolated(kind, *extrapolated)
+        details = {}
+        if self.timing.resource is not None:
+            details = dict(context_tokens=[p for p, _ in members] if kind == "prefill" else list(contexts),
+                           extrapolated_steps=extrapolated[0], extrapolated_ns=extrapolated[1])
+            if kind == "prefill":
+                details["first_output_tokens"] = finishing
         self.record("batch_start", batch=kind, job_ids=[job.id for job in batch],
-                    tokens=list(tokens), steps=steps, duration_ns=duration)
+                    tokens=list(tokens), steps=steps, duration_ns=duration, **details)
         self.after(duration, self.finish_batch, kind, batch, tokens)
 
     def finish_batch(self, kind: str, batch: tuple[Job, ...], tokens: tuple[int, ...]) -> None:
@@ -972,6 +1013,10 @@ class Simulator:
             if kind == "prefill":
                 job.prefill_left -= amount
                 job.counts["prefill_tokens"] += amount
+                if not job.prefill_left and self.timing.first_from_prefill(job.round):
+                    job.decode_left -= 1
+                    job.counts["decode_tokens"] += 1
+                    job.counts["first_tokens_from_prefill"] += 1
             else:
                 job.decode_left -= amount
                 job.counts["decode_tokens"] += amount

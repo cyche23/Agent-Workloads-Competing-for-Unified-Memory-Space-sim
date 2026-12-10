@@ -32,6 +32,26 @@ CLI 与 Python API 使用同一套默认值和校验。仍支持 `CONFIG = Exper
 
 开始搜索前会保存生效的 `config.json`、归一化的 `traces.json`、到达清单 `workloads.json` 和运行计划 `plan.json`。计划记录模式、`burst` 场景、实际进程数、workload 数、最终回放数和搜索回放上限。搜索失败时这些输入仍然保留。当前样例完整矩阵有 9 个 workload、90 次最终回放；quick 有 3 个 workload、30 次最终回放。
 
+### Jetson 推理计时
+
+默认配置加载 [AGX Orin MAXN、Qwen3-1.7B BF16 标定](sim/data/orin_timing.json)。`Profile.resource_timing` 包含模型权重、稠密参数量、attention 几何及有效算力和带宽系数。`compute_scale` 和 `bandwidth_scale` 是相对参考设备的倍率。换模型时用 `model=ModelGeometry(...)` 给出新模型数据，并设置 `Profile.kv_bytes_per_token`。`static_gib` 仍用于确定统一内存预算。设备倍率、模型或 KV 格式变化，以及超出实机校准范围的形状，会标为外推并继续重放。
+
+Prefill 按 FIFO 分配全批 2048 个新增 token 的预算，耗时由权重读取、稠密计算、因果 attention、缓存前缀 tile 和完成首 token 的请求数估计。最后一块 prefill 产出首 token，后续 decode 每步产出每请求一个 token。Decode 按三个 batch 区间估计权重读取时间和 KV 带宽，使用本步的实际上下文总量。KV 重算独占 GPU，按同一 prefill 分块口径计时。
+
+```python
+from experiment_config import CONFIG
+from sim.timing import Timing
+
+timing = Timing(CONFIG.experiment.profile)
+prefill_ns = timing.prefill_ns(((4096, 64), (8192, 128)), finishing=1)
+decode_step_ns = timing.decode_span_ns(batch=2, context=4097 + 8193)
+approximate = timing.prefill_from_totals(batch=2, new_tokens=192, total_context=12480, finishing=1)
+```
+
+Prefill 成员用 `(缓存前缀, 新增 token)` 表示。只知道聚合量时，`prefill_from_totals` 将总量均匀分配给成员并标记形状近似。Decode 的 `context` 包括本步新写入的位置，`steps` 可选，默认 1。吞吐可用批次处理的 token 数除以耗时换算。
+
+2048-token 实机留出回放中，decode 累计时长偏差满足 10% 门槛，prefill 累计时长低估约 12%。默认运行仍使用函数模型。`config.json` 保存生效参数，`status.json` 和 `report.md` 标记计时标定状态，`runs.csv` 提供各阶段外推批次数和 GPU 时间占比。要复算旧时延模型，设 `resource_timing=None`。复算旧样例的内存布局时同时使用旧的 `kv_bytes_per_token=109 * 1024`。
+
 ## 接入其他轨迹
 
 仿真读取 Agent Trace v2 数据集。`dataset.json` 声明轨迹与分类的对应关系以及全局顺序。每类目录中的 `class.json` 记录首轮输入的最长共享 token 前缀，下级目录存放单条轨迹的推理、工具和内存证据。当前数据集共 18 条 trace、4 个类别，包括普通 SWE、observation masking SWE 和 Terminal。等比例混合样例使用普通 SWE、Terminal；masking SWE 有独立配置。 [数据契约](trace/FORMAT.md)
@@ -93,7 +113,7 @@ done
 ## 数据与内存账本
 
 - 按推理请求 ID 关联工具调用。一轮中重叠的工具区间按时长并集重放。常驻量和峰值分别取有效空闲样本中位数和有效执行样本最大值，也可以提供同一工具环境的实测标定值。迁移后的默认样例保留原批次的采样统计范围。
-- 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。新 token 按配置中的 prefill 和 decode 批吞吐处理。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
+- 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。按配置的推理计时函数推进每批 token。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
 - 工具保留环境常驻量，工作期间占用执行峰值。空闲环境经过保存、写入与释放阶段后才交还 DRAM。恢复预留执行与恢复峰值中的较大值，读盘和恢复可以与其他 agent 的执行重叠。磁盘读写使用同一个 FIFO 通道。历史恢复总时长用于校准，读盘份额是配置代理。
 - 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU，每侧最多一笔回收。共享池把推理与工具申请放进统一 FIFO，按请求顺序直接准入或启动全局回收；已启动回收的请求不再阻挡下一笔普通请求，多笔回收可以同时进行。最早尚未启动回收的请求若无法凑够容量或自身正在被驱逐，仍阻挡后续普通请求。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放，每次 KV 驱逐沿用 `kv_evict_s`。
 - 每笔回收独立预留空闲空间，只在其驱逐实际完成后补入释放的内存，多余部分回到公共空闲空间；其他请求不能使用这笔预留。回收期间保护请求在申请侧已有的驻留，另一侧仍可回收，同一对象不能被同时驱逐。请求等待自己的全部驱逐完成后即可准入，允许后发先至；自然释放的空间不触发提前准入，也不取消已启动的驱逐。工具保存和释放阶段可重叠，磁盘读写仍使用同一个 FIFO 通道。Belady 和离线 Oracle 共用这一并行回收机制。
@@ -225,7 +245,7 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 
 用 `Policy("belady_oracle")` 调用 `Simulator.run()` 即可运行 Belady。全轨迹 Oracle 通过 `search_variant(..., budget=...)` 搜索并回放，也可以用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以全轨迹 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False, *, workload, workload_file=None, dry_run=False)`。原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
 
-`config.json` 的 `schema_version` 为 4，保存系统配置与独立 `workload`。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 增加 `workload_name`、`workload_fingerprint`，Agent 行增加 `group`、`class_id`；计量口径不变。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。
+`config.json` 的 `schema_version` 为 5，保存系统配置与独立 `workload`。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 包含 `workload_name`、`workload_fingerprint`，Agent 行包含 `group`、`class_id`。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。
 
 ## 一次性运行脚本
 ```bash

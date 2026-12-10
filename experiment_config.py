@@ -1,19 +1,22 @@
 """Editable inputs for the agent trace replay experiment."""
 
+from pathlib import Path
+
 from sim.config import ExecutionConfig, Experiment, OracleConfig, Profile, RunConfig
+from sim.timing import load_resource_timing
+
+ORIN_TIMING = load_resource_timing(Path(__file__).resolve().parent / "sim/data/orin_timing.json")
 
 CONFIG = RunConfig(
     experiment=Experiment(
         profile=Profile(
             dram_gib=32,
-            static_gib=16,  # 按照1.7B模型运行在32GB设备上考虑
-            kv_bytes_per_token=109 * 1024,
-            # Aggregate token/s indexed by batch size 1 through 8. Only size 1
-            # is anchored to the historical Jetson replay.
+            static_gib=19.5,  # 按照1.7B模型运行在32GB设备上考虑
+            kv_bytes_per_token=112 * 1024,
+            # Historical rates for callers selecting the original timing mode.
             prefill_tps=(6000, 6375, 6750, 6750, 6750, 6750, 6750, 6750),
             decode_tps=(36, 72, 80, 88, 96, 104, 112, 120),
-            # prefill_tps=(6000, 6375, 6750, 6750, 6750, 6750, 6750, 6750),
-            # decode_tps=(32, 40, 40, 40, 40, 40, 40, 40),
+            resource_timing=ORIN_TIMING,
             max_batch=8,
             prefill_chunk_tokens=2048,
             kv_evict_s=0.200,

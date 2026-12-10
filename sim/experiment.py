@@ -42,6 +42,9 @@ def execute_case(case: WorkloadCase, plan: RunPlan, prepared: Prepared, writer: 
             "concurrency": case.concurrency, "seed": case.seed, "policy": policy.name,
             "inference_percent": policy.inference_percent,
             "dynamic_budget_bytes": profile.capacity,
+            "timing_calibration": profile.resource_timing.calibration_id if profile.resource_timing else None,
+            "timing_calibration_accepted": (profile.resource_timing.calibration_accepted
+                                            if profile.resource_timing else None),
         }
         emit({
             "at_ns": 0, "event": "case_start", **context,
@@ -158,13 +161,22 @@ def run_experiment(
         }
         report = out / "report.md"
         write_offline_report(report, comparisons, summaries, plan.config.oracle)
+        timing = plan.config.experiment.profile.resource_timing
         with report.open("a", encoding="utf-8") as stream:
             stream.write(format_belady_report(belady_comparisons))
+            if timing is not None:
+                verdict = "通过" if timing.calibration_accepted else "未通过"
+                highest = max(row["extrapolated_gpu_fraction"] for row in runs)
+                stream.write(f"\n## 推理计时标定\n\n`{timing.calibration_id}` 的实机留出验收{verdict}。"
+                             f"单个回放的 GPU 时间外推占比最高为 {highest:.2%}。"
+                             "各阶段的外推批次数、服务时间和占比见 `runs.csv`。\n")
         verdicts = {value["acceptance"] for value in summaries.values()}
         writer.json("status.json", {
             "status": "completed", "cases": len(runs), "agent_replays": len(jobs),
             "acceptance": "failed" if "failed" in verdicts else next(iter(verdicts)),
             "by_baseline": summaries,
+            **({"timing_calibration": timing.calibration_id,
+                "timing_calibration_accepted": timing.calibration_accepted} if timing else {}),
         })
     except BaseException as error:
         writer.json("status.json", {"status": "failed", "error": f"{type(error).__name__}: {error}"})

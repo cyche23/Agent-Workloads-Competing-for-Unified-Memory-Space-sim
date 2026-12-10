@@ -7,10 +7,10 @@ from math import isfinite
 from pathlib import Path
 
 from ._trace_contract import trace_ids
+from .timing import ResourceTiming, TICKS_PER_SECOND
 
 MIB = 1024 ** 2
 GIB = 1024 ** 3
-TICKS_PER_SECOND = 10 ** 9
 DEFAULT_ROLLOUTS = 512
 DEFAULT_SOLVE_S = 20.0
 
@@ -113,6 +113,7 @@ class Profile:
     tool_restore_s: float
     tool_restore_peak_mib: float
     prefix_fraction: float
+    resource_timing: ResourceTiming | None = None
 
     @property
     def capacity(self) -> int:
@@ -130,9 +131,14 @@ class Profile:
         for value in (self.kv_bytes_per_token, self.max_batch, self.prefill_chunk_tokens):
             if type(value) is not int or value < 1:
                 raise ValueError("KV bytes, max batch and prefill chunk must be positive integers")
-        for rates in (self.prefill_tps, self.decode_tps):
-            if len(rates) < self.max_batch or any(not isfinite(x) or x <= 0 for x in rates):
-                raise ValueError("each batch size needs a finite, positive rate")
+        if self.resource_timing is None:
+            for rates in (self.prefill_tps, self.decode_tps):
+                if len(rates) < self.max_batch or any(not isfinite(x) or x <= 0 for x in rates):
+                    raise ValueError("each batch size needs a finite, positive rate")
+        else:
+            if not isinstance(self.resource_timing, ResourceTiming):
+                raise ValueError("resource_timing must be a ResourceTiming")
+            self.resource_timing.validate()
         costs = (
             self.kv_evict_s, self.tool_save_s, self.tool_write_s, self.tool_release_s,
             self.tool_read_s, self.tool_restore_s, self.tool_restore_peak_mib,
