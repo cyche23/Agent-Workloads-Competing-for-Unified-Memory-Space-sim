@@ -10,7 +10,7 @@ from .trace import Trace
 
 PHASES = (
     "kv_memory_wait", "tool_memory_wait", "gpu_wait", "prefill", "decode",
-    "reprefill", "tool_restore", "tool_execute", "program_wait",
+    "tool_restore", "tool_execute", "program_wait",
 )
 JOB_COUNTS = (
     "rounds_executed", "tool_calls_executed", "prefill_tokens", "decode_tokens", "first_tokens_from_prefill",
@@ -20,16 +20,16 @@ JOB_COUNTS = (
 )
 FIFO_TIMERS = ("fifo_tail_wait_ns", "fifo_head_wait_ns")
 RUN_TIMERS = (
-    "prefill_gpu_ns", "decode_gpu_ns", "reprefill_gpu_ns", "kv_eviction_ns",
+    "prefill_gpu_ns", "decode_gpu_ns", "kv_eviction_ns",
     "tool_eviction_ns", "checkpoint_read_ns", "checkpoint_write_ns",
     "checkpoint_disk_queue_ns",
 )
 RUN_COUNTS = (
-    "prefill_batches", "decode_batches", "max_prefill_batch", "max_decode_batch",
+    "prefill_batches", "decode_batches", "mixed_batches", "max_prefill_batch", "max_decode_batch",
     "max_partition_shortfall_bytes", "tool_request_kv_evictions", "kv_request_tool_evictions",
     "max_active_programs",
 )
-GPU_PHASES = ("prefill", "decode", "reprefill")
+GPU_PHASES = ("prefill", "decode")
 
 
 def planned_work(trace: Trace) -> dict:
@@ -56,7 +56,6 @@ def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
             )) == planned["planned_prompt_tokens"]
             assert job.times["tool_execute"] == planned["planned_tool_ns"]
         assert job.terminal_at is not None
-        assert job.counts["gpu_wait_during_reprefill_ns"] <= job.times["gpu_wait"]
         if context["policy"] != "fixed":
             assert sum(job.counts[field] for field in FIFO_TIMERS) == (
                 job.times["kv_memory_wait"] + job.times["tool_memory_wait"]
@@ -75,7 +74,6 @@ def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
             **{field: job.counts[field] for field in JOB_COUNTS},
             **{f"{field}_s": seconds(job.times[field]) for field in PHASES},
             **{field.removesuffix("_ns") + "_s": seconds(job.counts[field]) for field in FIFO_TIMERS},
-            "gpu_wait_during_reprefill_s": seconds(job.counts["gpu_wait_during_reprefill_ns"]),
         })
     makespan = seconds(max(row["terminal_ns"] for row in jobs) - min(row["arrival_ns"] for row in jobs))
     outcomes = Counter(row["outcome"] for row in jobs)
@@ -97,7 +95,6 @@ def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
         **{f"{field}_s": sum(row[f"{field}_s"] for row in jobs) for field in PHASES},
         **{field: sum(row[field] for row in jobs)
            for field in ("fifo_head_wait_s", "fifo_tail_wait_s")},
-        "gpu_wait_during_reprefill_s": sum(row["gpu_wait_during_reprefill_s"] for row in jobs),
         **{field.removesuffix("_ns") + "_s": seconds(result.counters.get(field, 0)) for field in RUN_TIMERS},
         **{field: result.counters.get(field, 0) for field in RUN_COUNTS},
         **result.peaks,

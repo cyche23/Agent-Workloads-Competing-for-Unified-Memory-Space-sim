@@ -282,15 +282,13 @@ class Controller:
             return i, self.tool_remaining(job) + earlier + forecast.inference[i]
         earlier = forecast.remaining[job.turn] - forecast.remaining[i]
         eta = earlier + forecast.inference[i]
-        if job.phase in ("prefill", "decode", "gpu_wait", "reprefill"):
+        if job.phase in ("prefill", "decode", "gpu_wait"):
             timing = self.sim.timing
             eta -= forecast.inference[job.turn]
             prefix = self.sim.resident_tokens(job)
-            emits_first = job.prefill_left > 0 and timing.first_from_prefill(job.round)
-            if timing.resource is not None:
-                eta += timing.single_request_ns(prefix, job.reprefill_tokens, 0, emits_first=False)
-                prefix += job.reprefill_tokens
-            eta += timing.single_request_ns(prefix, job.prefill_left, job.decode_left - emits_first,
+            pending_prefill = job.reprefill_tokens + job.prefill_left
+            emits_first = pending_prefill > 0 and timing.first_from_prefill(job.round)
+            eta += timing.single_request_ns(prefix, pending_prefill, job.decode_left - emits_first,
                                             emits_first=emits_first)
         return i, eta
 

@@ -103,11 +103,14 @@ class ResourceReplayTests(unittest.TestCase):
         b = Arrival(2, Trace("b", (Round(6, 0),)), at_ns=ticks(0.5))
         result = self.replay(cfg, a, b)
         model = Timing(cfg)
-        start, = [e for e in self.events if e["event"] == "reprefill_start"]
-        end, = [e for e in self.events if e["event"] == "reprefill_finish"]
-        self.assertEqual(start["tokens"], 3)
-        self.assertEqual(end["at_ns"] - start["at_ns"], model.prefill_ns(((2, 2),)) + model.prefill_ns(((4, 1),)))
+        batches = [e for e in self.events if e["event"] == "batch_start" and any(e["restore_tokens"])]
+        self.assertEqual([e["restore_tokens"] for e in batches], [[2], [1]])
+        self.assertEqual([e["new_tokens"] for e in batches], [[0], [1]])
+        self.assertEqual([e["context_tokens"] for e in batches], [[2], [4]])
+        self.assertEqual([e["duration_ns"] for e in batches],
+                         [model.prefill_ns(((2, 2),)), model.prefill_ns(((4, 2),), finishing=1)])
         self.assertEqual(result.jobs[0].counts["reprefill_tokens"], 3)
+        self.assertEqual(result.jobs[0].counts["first_tokens_from_prefill"], 1)
 
     def test_analytic_and_cp_sat_bounds_are_below_replay(self):
         cfg = small_profile()

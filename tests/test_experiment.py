@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from support import resource_timing
+
 from sim.config import (
     ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, load_config, load_workload, resolve_config,
 )
@@ -25,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def experiment() -> Experiment:
     profile = Profile(
         dram_gib=4 / GIB, static_gib=0, kv_bytes_per_token=1,
-        prefill_tps=(1,), decode_tps=(1,), max_batch=1, prefill_chunk_tokens=64,
+        resource_timing=resource_timing(dense_s_per_token=1), max_batch=1, prefill_chunk_tokens=64,
         kv_evict_s=0, tool_save_s=0, tool_write_s=0, tool_release_s=0,
         tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
     )
@@ -185,7 +187,7 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(status["cases"], 10)
             self.assertEqual(status["acceptance"], "not_evaluated")
             config = json.loads((out / "config.json").read_text())
-            self.assertEqual(config["schema_version"], 5)
+            self.assertEqual(config["schema_version"], 6)
             self.assertEqual(set(config["profiles_by_scenario"]), {"burst"})
             self.assertEqual(config["oracle"]["rollouts"], 1)
             plan = json.loads((out / "plan.json").read_text())

@@ -101,8 +101,7 @@ class Profile:
     dram_gib: float
     static_gib: float
     kv_bytes_per_token: int
-    prefill_tps: tuple[float, ...]
-    decode_tps: tuple[float, ...]
+    resource_timing: ResourceTiming
     max_batch: int
     prefill_chunk_tokens: int
     kv_evict_s: float
@@ -113,7 +112,6 @@ class Profile:
     tool_restore_s: float
     tool_restore_peak_mib: float
     prefix_fraction: float
-    resource_timing: ResourceTiming | None = None
 
     @property
     def capacity(self) -> int:
@@ -131,14 +129,9 @@ class Profile:
         for value in (self.kv_bytes_per_token, self.max_batch, self.prefill_chunk_tokens):
             if type(value) is not int or value < 1:
                 raise ValueError("KV bytes, max batch and prefill chunk must be positive integers")
-        if self.resource_timing is None:
-            for rates in (self.prefill_tps, self.decode_tps):
-                if len(rates) < self.max_batch or any(not isfinite(x) or x <= 0 for x in rates):
-                    raise ValueError("each batch size needs a finite, positive rate")
-        else:
-            if not isinstance(self.resource_timing, ResourceTiming):
-                raise ValueError("resource_timing must be a ResourceTiming")
-            self.resource_timing.validate()
+        if not isinstance(self.resource_timing, ResourceTiming):
+            raise ValueError("resource_timing must be a ResourceTiming")
+        self.resource_timing.validate()
         costs = (
             self.kv_evict_s, self.tool_save_s, self.tool_write_s, self.tool_release_s,
             self.tool_read_s, self.tool_restore_s, self.tool_restore_peak_mib,

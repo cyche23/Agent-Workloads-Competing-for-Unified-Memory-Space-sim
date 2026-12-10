@@ -71,6 +71,17 @@ class Job:
         return self.arrival.trace.rounds[self.turn]
 
 
+@dataclass(frozen=True)
+class BatchMember:
+    job: Job
+    kind: Literal["prefill", "decode"]
+    context: int
+    tokens: int
+    restore_tokens: int = 0
+    new_tokens: int = 0
+    emits_first: bool = False
+
+
 @dataclass(eq=False)
 class Request:
     job: Job
@@ -146,10 +157,7 @@ class Simulator:
         self.counters: Counter = Counter()
         self.prefill: deque[Job] = deque()
         self.decode: deque[Job] = deque()
-        self.reprefill: deque[Job] = deque()
-        self.gpu_batch: tuple[Job, ...] = ()
-        self.reprefill_until = 0
-        self.last_batch = "decode"
+        self.gpu_members: tuple[BatchMember, ...] = ()
         self.disk_free_at = 0
         for job in sorted(self.jobs, key=lambda job: job.id):
             if policy.queues_programs:
@@ -167,7 +175,7 @@ class Simulator:
     @property
     def has_pending_work(self) -> bool:
         """Whether delayed admission can allow another event or GPU phase to advance."""
-        return bool(self.events or self.prefill or self.decode or self.reprefill)
+        return bool(self.events or self.prefill or self.decode)
 
     @property
     def has_events_now(self) -> bool:
@@ -251,8 +259,6 @@ class Simulator:
     def phase(self, job: Job, phase: str) -> None:
         if job.phase:
             job.times[job.phase] += self.now - job.phase_since
-        if phase == "gpu_wait" and self.now < self.reprefill_until:
-            job.counts["gpu_wait_during_reprefill_ns"] += self.reprefill_until - self.now
         job.phase = phase
         job.phase_since = self.now
 
@@ -858,14 +864,10 @@ class Simulator:
         job.decode_left = job.round.output
         self.record("kv_prepare", job, reuse_tokens=reused, restore_tokens=job.reprefill_tokens,
                     new_prefill_tokens=job.prefill_left)
-        if job.reprefill_tokens:
-            self.phase(job, "gpu_wait")
-            self.reprefill.append(job)
-        else:
-            self.next_gpu_phase(job)
+        self.next_gpu_phase(job)
 
     def next_gpu_phase(self, job: Job) -> None:
-        if job.prefill_left:
+        if job.reprefill_tokens or job.prefill_left:
             self.phase(job, "gpu_wait")
             self.prefill.append(job)
         elif job.decode_left:
@@ -909,120 +911,115 @@ class Simulator:
             job.turn += 1
             self.submit(job, "kv")
 
-    def dispatch(self) -> None:
-        if self.gpu_batch:
-            return
-        if self.reprefill:
-            job = self.reprefill.popleft()
-            tokens = job.reprefill_tokens
-            self.gpu_batch = (job,)
-            duration = 0
-            for members in self.timing.prefill_chunks(self.resident_tokens(job), tokens):
-                part_duration = self.timing.prefill_ns(members)
-                if self.timing.prefill_extrapolated(members):
-                    self.count_extrapolated("reprefill", 1, part_duration)
-                duration += part_duration
-                self.after(duration, self.finish_reprefill_chunk, job, members[0][1], tokens)
-            self.reprefill_until = self.now + duration
-            for pending in chain(self.prefill, self.decode, self.reprefill):
-                pending.counts["gpu_wait_during_reprefill_ns"] += duration
-            self.phase(job, "reprefill")
-            self.counters["reprefill_gpu_ns"] += duration
-            self.record("reprefill_start", job, tokens=tokens, duration_ns=duration)
-        elif self.prefill and (not self.decode or self.last_batch == "decode"):
-            self.start_batch("prefill")
-        elif self.decode:
-            self.start_batch("decode")
+    @property
+    def gpu_batch(self) -> tuple[Job, ...]:
+        return tuple(member.job for member in self.gpu_members)
 
-    def finish_reprefill_chunk(self, job: Job, tokens: int, total: int) -> None:
-        self.grow_kv(job, tokens)
-        job.counts["reprefill_tokens"] += tokens
-        job.reprefill_tokens -= tokens
-        if job.reprefill_tokens:
-            return
-        self.gpu_batch = ()
-        self.record("reprefill_finish", job, tokens=total)
-        self.next_gpu_phase(job)
+    def dispatch(self) -> None:
+        if not self.gpu_members and (self.prefill or self.decode):
+            self.start_batch()
 
     def count_extrapolated(self, kind: str, steps: int, duration: int) -> None:
         self.counters[f"{kind}_extrapolated_batches"] += steps
         self.counters[f"{kind}_extrapolated_gpu_ns"] += duration
 
-    def prefill_batch(self) -> Iterator[tuple[Job, int]]:
+    def prefill_batch(self) -> Iterator[BatchMember]:
         budget = self.profile.prefill_chunk_tokens
         for job in islice(self.prefill, self.profile.max_batch):
-            added = min(job.prefill_left, budget)
-            yield job, added
-            if self.timing.resource is not None:
-                budget -= added
-                if not budget:
-                    break
+            remaining = job.reprefill_tokens + job.prefill_left
+            added = min(remaining, budget)
+            restore = min(job.reprefill_tokens, added)
+            yield BatchMember(job, "prefill", self.resident_tokens(job), added,
+                              restore, added - restore,
+                              added == remaining and self.timing.first_from_prefill(job.round))
+            budget -= added
+            if not budget:
+                break
 
-    def start_batch(self, kind: str) -> None:
-        queue = self.prefill if kind == "prefill" else self.decode
-        if kind == "prefill":
-            batch, tokens = zip(*self.prefill_batch())
-        else:
-            batch = tuple(islice(queue, self.profile.max_batch))
-        for job in batch:
-            head = queue.popleft()
+    def start_batch(self) -> None:
+        prefills = tuple(self.prefill_batch())
+        for member in prefills:
+            head = self.prefill.popleft()
+            assert head is member.job
+        decodes = tuple(islice(self.decode, self.profile.max_batch - len(prefills)))
+        for job in decodes:
+            head = self.decode.popleft()
             assert head is job
-            self.phase(job, kind)
-        size = len(batch)
+        steps = 1
         extrapolated = (0, 0)
-        if kind == "prefill":
-            members = tuple((self.resident_tokens(job), added) for job, added in zip(batch, tokens))
-            finishing = sum(added == job.prefill_left and self.timing.first_from_prefill(job.round)
-                            for job, added in zip(batch, tokens))
-            duration = self.timing.prefill_ns(members, finishing)
-            if self.timing.prefill_extrapolated(members):
+        if prefills:
+            shapes = tuple((member.context, member.tokens) for member in prefills)
+            finishing = sum(member.emits_first for member in prefills)
+            duration = self.timing.prefill_ns(shapes, finishing)
+            if self.timing.prefill_extrapolated(shapes):
                 extrapolated = (1, duration)
-            steps = 1
+            gpu_kind = "prefill"
         else:
-            contexts = tuple(self.resident_tokens(job) + 1 for job in batch)
-            total_context = sum(contexts)
-            steps = min(job.decode_left for job in batch)
-            if self.prefill or self.decode:
+            contexts = tuple(self.resident_tokens(job) + 1 for job in decodes)
+            steps = min(job.decode_left for job in decodes)
+            if self.decode:
                 steps = 1
             elif self.events:
-                steps = self.timing.decode_steps_before(size, total_context, steps, self.events[0][0] - self.now)
-            duration = self.timing.decode_span_ns(size, total_context, steps)
+                steps = self.timing.decode_steps_before(len(decodes), sum(contexts), steps,
+                                                       self.events[0][0] - self.now)
+            duration = self.timing.decode_span_ns(len(decodes), sum(contexts), steps)
             extrapolated = self.timing.decode_extrapolated(contexts, steps, duration)
-            tokens = (steps,) * size
-        self.gpu_batch = batch
-        self.last_batch = kind
-        self.counters[f"{kind}_batches"] += steps
-        self.counters[f"{kind}_gpu_ns"] += duration
-        self.counters[f"max_{kind}_batch"] = max(self.counters[f"max_{kind}_batch"], size)
+            gpu_kind = "decode"
+        members = prefills + tuple(BatchMember(job, "decode", self.resident_tokens(job) + 1, steps)
+                                   for job in decodes)
+        for member in members:
+            self.phase(member.job, member.kind)
+        self.gpu_members = members
+        if prefills:
+            self.counters["prefill_batches"] += 1
+            self.counters["max_prefill_batch"] = max(self.counters["max_prefill_batch"], len(prefills))
+        if decodes:
+            self.counters["decode_batches"] += steps
+            self.counters["max_decode_batch"] = max(self.counters["max_decode_batch"], len(decodes))
+        kind = "mixed" if prefills and decodes else gpu_kind
+        if kind == "mixed":
+            self.counters["mixed_batches"] += 1
+        # A mixed step is charged once, entirely to prefill; decode rides along.
+        self.counters[f"{gpu_kind}_gpu_ns"] += duration
         if extrapolated[0]:
-            self.count_extrapolated(kind, *extrapolated)
-        details = {}
-        if self.timing.resource is not None:
-            details = dict(context_tokens=[p for p, _ in members] if kind == "prefill" else list(contexts),
-                           extrapolated_steps=extrapolated[0], extrapolated_ns=extrapolated[1])
-            if kind == "prefill":
-                details["first_output_tokens"] = finishing
-        self.record("batch_start", batch=kind, job_ids=[job.id for job in batch],
-                    tokens=list(tokens), steps=steps, duration_ns=duration, **details)
-        self.after(duration, self.finish_batch, kind, batch, tokens)
+            self.count_extrapolated(gpu_kind, *extrapolated)
+        self.record("batch_start", batch=kind, **self.batch_details(members),
+                    steps=steps, duration_ns=duration,
+                    first_output_tokens=sum(member.emits_first for member in prefills),
+                    extrapolated_steps=extrapolated[0], extrapolated_ns=extrapolated[1])
+        self.after(duration, self.finish_batch, kind, members)
 
-    def finish_batch(self, kind: str, batch: tuple[Job, ...], tokens: tuple[int, ...]) -> None:
-        self.gpu_batch = ()
-        for job, amount in zip(batch, tokens):
-            self.grow_kv(job, amount)
-            if kind == "prefill":
-                job.prefill_left -= amount
-                job.counts["prefill_tokens"] += amount
-                if not job.prefill_left and self.timing.first_from_prefill(job.round):
+    @staticmethod
+    def batch_details(members: tuple[BatchMember, ...]) -> dict:
+        return dict(job_ids=[member.job.id for member in members],
+                    member_kinds=[member.kind for member in members],
+                    context_tokens=[member.context for member in members],
+                    tokens=[member.tokens for member in members],
+                    restore_tokens=[member.restore_tokens for member in members],
+                    new_tokens=[member.new_tokens for member in members])
+
+    def finish_batch(self, kind: str, members: tuple[BatchMember, ...]) -> None:
+        assert self.gpu_members == members
+        self.gpu_members = ()
+        for member in members:
+            job = member.job
+            self.grow_kv(job, member.tokens)
+            if member.kind == "prefill":
+                job.reprefill_tokens -= member.restore_tokens
+                job.prefill_left -= member.new_tokens
+                job.counts["reprefill_tokens"] += member.restore_tokens
+                job.counts["prefill_tokens"] += member.new_tokens
+                if member.emits_first:
+                    assert not (job.reprefill_tokens or job.prefill_left)
                     job.decode_left -= 1
                     job.counts["decode_tokens"] += 1
                     job.counts["first_tokens_from_prefill"] += 1
             else:
-                job.decode_left -= amount
-                job.counts["decode_tokens"] += amount
-        self.record("batch_finish", batch=kind, job_ids=[job.id for job in batch], tokens=list(tokens))
-        for job in batch:
-            self.next_gpu_phase(job)
+                job.decode_left -= member.tokens
+                job.counts["decode_tokens"] += member.tokens
+        self.record("batch_finish", batch=kind, **self.batch_details(members))
+        for member in members:
+            self.next_gpu_phase(member.job)
 
     def replay(
         self, until: int | None = None, *, admission: Callable[[], None] | None = None,
@@ -1049,7 +1046,8 @@ class Simulator:
             if self.measure_memory:
                 elapsed = end - self.now
                 kv = sum(job.slots["kv"].resident for job in self.gpu_batch)
-                productive_kv = kv if self.gpu_batch and self.gpu_batch[0].phase != "reprefill" else 0
+                productive_kv = sum(member.job.slots["kv"].resident for member in self.gpu_members
+                                    if member.kind == "decode" or member.new_tokens)
                 self.counters["resident_byte_ns"] += (self.resident["kv"] + self.resident["tool"]) * elapsed
                 self.counters["active_byte_ns"] += (kv + self.tool_inflight_bytes) * elapsed
                 self.counters["productive_byte_ns"] += (productive_kv + self.tool_active_bytes) * elapsed
@@ -1075,7 +1073,7 @@ class Simulator:
 
     def fail_blocked_requests(self) -> None:
         blocked = [request for queue in self.waiting.values() for request in queue]
-        assert not self.reclaims and not (self.prefill or self.decode or self.reprefill or self.gpu_batch)
+        assert not self.reclaims and not (self.prefill or self.decode or self.gpu_batch)
         assert {request.job.id for request in blocked} == {
             job.id for job in self.jobs
             if job.terminal_at is None and (not self.policy.queues_programs or job.id in self.active_programs)

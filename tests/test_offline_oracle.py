@@ -6,6 +6,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from support import resource_timing
+
 from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.experiment import execute
@@ -21,7 +23,7 @@ from sim.trace import Round, Trace
 def profile(capacity, **overrides):
     values = dict(
         dram_gib=capacity / GIB, static_gib=0, kv_bytes_per_token=1,
-        prefill_tps=(1,), decode_tps=(1,), max_batch=1, prefill_chunk_tokens=64,
+        resource_timing=resource_timing(dense_s_per_token=1), max_batch=1, prefill_chunk_tokens=64,
         kv_evict_s=0, tool_save_s=0, tool_write_s=0, tool_release_s=0,
         tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
     )
@@ -45,7 +47,7 @@ class OfflineOracleTests(unittest.TestCase):
         newcomer = Trace("newcomer", (Round(4, 0),))
         arrivals = (Arrival(1, idle_tool), Arrival(2, idle_kv),
                     Arrival(3, newcomer, ticks(1)), Arrival(4, newcomer, ticks(1.05)))
-        device = profile(30, prefill_tps=(10,), kv_evict_s=0.2, tool_save_s=0.25,
+        device = profile(30, resource_timing=resource_timing(), kv_evict_s=0.2, tool_save_s=0.25,
                          tool_write_s=0.3, tool_release_s=0.2)
         policy = Policy(OFFLINE_ORACLE)
         shared = Simulator(device, Policy("shared"), arrivals).run()
@@ -71,7 +73,7 @@ class OfflineOracleTests(unittest.TestCase):
         self.assertLessEqual(total_flow_ns(first), total_flow_ns(shared))
 
     def test_offline_comparisons_select_fixed_split_and_track_incomplete_baselines(self):
-        traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 1),)))
+        traces = (Trace("short", (Round(0, 1),)), Trace("long", (Round(2, 2),)))
         config = Experiment(
             profile(4), concurrency=(2,), inference_splits=(50, 75), seeds=(0,),
         )

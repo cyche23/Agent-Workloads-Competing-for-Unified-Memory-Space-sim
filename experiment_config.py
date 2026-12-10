@@ -13,9 +13,6 @@ CONFIG = RunConfig(
             dram_gib=32,
             static_gib=19.5,  # 按照1.7B模型运行在32GB设备上考虑
             kv_bytes_per_token=112 * 1024,
-            # Historical rates for callers selecting the original timing mode.
-            prefill_tps=(6000, 6375, 6750, 6750, 6750, 6750, 6750, 6750),
-            decode_tps=(36, 72, 80, 88, 96, 104, 112, 120),
             resource_timing=ORIN_TIMING,
             max_batch=8,
             prefill_chunk_tokens=2048,

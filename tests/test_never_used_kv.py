@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from support import resource_timing
+
 from sim.config import GIB, Profile, ticks
 from sim.engine import Arrival, Simulator, _NextReturn
 from sim.metrics import measure_run
@@ -18,7 +20,7 @@ from sim.trace import Round, Trace
 def profile(capacity=200, **overrides):
     return Profile(**(dict(
         dram_gib=capacity / GIB, static_gib=0, kv_bytes_per_token=1,
-        prefill_tps=(10, 20), decode_tps=(1, 2), max_batch=2, prefill_chunk_tokens=1024,
+        resource_timing=resource_timing(), max_batch=2, prefill_chunk_tokens=1024,
         kv_evict_s=0.2, tool_save_s=0.25, tool_write_s=0.3, tool_release_s=0.2,
         tool_read_s=0.5, tool_restore_s=2, tool_restore_peak_mib=0, prefix_fraction=1,
     ) | overrides))
@@ -27,7 +29,7 @@ def profile(capacity=200, **overrides):
 def competing_tails(gap=60):
     owner = Trace("owner", (Round(100, 0, tool_ns=ticks(20)), Round(60, 0, prefix=60)))
     newcomer = Trace("newcomer", (Round(gap, 0),))
-    return Arrival(1, owner), Arrival(2, owner), Arrival(3, newcomer, ticks(11))
+    return Arrival(1, owner), Arrival(2, owner), Arrival(3, newcomer, ticks(21))
 
 
 class NeverUsedKVTests(unittest.TestCase):
@@ -40,13 +42,13 @@ class NeverUsedKVTests(unittest.TestCase):
         result = sim.run()
         classified = [row for row in rows if row["event"] == "kv_reuse_classified"]
         self.assertEqual([(r["source_turn"], r["reusable_prefix_bytes"], r["never_used_tail_bytes"])
-                          for r in classified], [(1, 6, 4), (2, 0, 7)])
-        self.assertEqual((classified[0]["kv_resident_bytes"], classified[0]["at_ns"]), (10, ticks(2.8)))
+                          for r in classified], [(1, 6, 3), (2, 0, 7)])
+        self.assertEqual((classified[0]["kv_resident_bytes"], classified[0]["at_ns"]), (9, ticks(2)))
         submitted, = [r for r in rows if r["event"] == "submit" and r["side"] == "kv" and r["turn"] == 2]
-        self.assertEqual((submitted["kv_resident_bytes"], submitted["kv_never_used_bytes"]), (10, 4))
+        self.assertEqual((submitted["kv_resident_bytes"], submitted["kv_never_used_bytes"]), (9, 3))
         prepared, = [r for r in rows if r["event"] == "kv_prepare" and r["turn"] == 2]
         self.assertEqual((prepared["reuse_tokens"], prepared["kv_never_used_bytes"]), (6, 0))
-        self.assertEqual(result.counters["kv_never_used_byte_ns"], ticks(19))
+        self.assertEqual(result.counters["kv_never_used_byte_ns"], ticks(16))
         self.assertEqual(result.peaks["peak_kv_never_used_bytes"], 7)
         self.assertEqual(result.jobs[0].counts["reprefill_tokens"], 0)
         self.assertEqual(sim.kv_never_used_bytes, 0)
@@ -54,14 +56,14 @@ class NeverUsedKVTests(unittest.TestCase):
             self.assertLessEqual(0, row["kv_never_used_bytes"])
             self.assertLessEqual(row["kv_never_used_bytes"], row["kv_resident_bytes"] - row["kv_executing_bytes"])
         run, agents = measure_run({"policy": "shared", "dynamic_budget_bytes": sim.capacity}, result)
-        self.assertEqual((run["kv_never_used_byte_ns"], run["peak_kv_never_used_bytes"]), (ticks(19), 7))
+        self.assertEqual((run["kv_never_used_byte_ns"], run["peak_kv_never_used_bytes"]), (ticks(16), 7))
         self.assertEqual((run["kv_never_used_evicted_bytes"], agents[0]["kv_never_used_evicted_bytes"]), (0, 0))
         with TemporaryDirectory() as directory:
             path = Path(directory) / "runs.csv"
             write_csv(path, [run])
             with path.open() as stream:
                 saved, = list(csv.DictReader(stream))
-            self.assertEqual(int(saved["kv_never_used_byte_ns"]), ticks(19))
+            self.assertEqual(int(saved["kv_never_used_byte_ns"]), ticks(16))
 
     def test_complete_partial_zero_and_scaled_reuse(self):
         for prefix, fraction, expected in ((8, 1, 0), (6, 1, 2), (0, 1, 8), (6, 0.5, 5)):
@@ -130,7 +132,7 @@ class NeverUsedKVTests(unittest.TestCase):
         arrivals = (Arrival(1, owner), *(Arrival(i + 1, Trace(str(i), (Round(i, 0),)), ticks(0.5 + i / 2))
                                        for i in (1, 2, 3)))
         rows = []
-        result = Simulator(profile(34, kv_bytes_per_token=4), Policy(BELADY_ORACLE), arrivals, rows.append).run()
+        result = Simulator(profile(34, kv_bytes_per_token=4, resource_timing=resource_timing(weight_s=0.1)), Policy(BELADY_ORACLE), arrivals, rows.append).run()
         starts = [r for r in rows if r["event"] == "evict_start" and r["job_id"] == 1]
         finishes = [r for r in rows if r["event"] == "evict_finish" and r["job_id"] == 1]
         self.assertEqual([r["bytes_to_free"] for r in starts], [4, 4, 4])
@@ -143,7 +145,7 @@ class NeverUsedKVTests(unittest.TestCase):
         owner = Trace("owner", (Round(8, 0, tool_ns=ticks(0.3)),), 1, 1)
         arrivals = Arrival(1, owner), Arrival(2, Trace("new", (Round(8, 0),)), ticks(1))
         rows = []
-        result = Simulator(profile(16), Policy(BELADY_ORACLE), arrivals, rows.append, measure_memory=True).run()
+        result = Simulator(profile(16, resource_timing=resource_timing(weight_s=0.1)), Policy(BELADY_ORACLE), arrivals, rows.append, measure_memory=True).run()
         terminal = next(r for r in rows if r["event"] == "terminal" and r["job_id"] == 1)
         finish, = [r for r in rows if r["event"] == "evict_finish"]
         self.assertEqual((terminal["kv_resident_bytes"], terminal["kv_never_used_bytes"]), (8, 8))
@@ -169,7 +171,7 @@ class OfflineNeverUsedKVTests(unittest.TestCase):
         # alternative whose explicit byte field can be omitted by old callers.
         owner = Trace("owner", (Round(100, 0, tool_ns=ticks(20)), Round(100, 0, prefix=100)))
         unused = Trace("unused", (Round(100, 0, tool_ns=ticks(20)), Round(100, 0)))
-        arrivals = Arrival(1, owner), Arrival(2, unused), Arrival(3, Trace("new", (Round(60, 0),)), ticks(11))
+        arrivals = Arrival(1, owner), Arrival(2, unused), Arrival(3, Trace("new", (Round(60, 0),)), ticks(21))
         device, policy = profile(), Policy(OFFLINE_ORACLE)
         candidate, _ = search_variant(device, arrivals, policy, budget=1, replay=False)
         explicit = next(s for s in candidate.neighbors

@@ -4,6 +4,8 @@ from functools import partial
 from threading import Lock
 from unittest.mock import patch
 
+from support import resource_timing
+
 from sim.config import GIB, MIB, Profile, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.offline_oracle import search_variant
@@ -16,8 +18,7 @@ def profile(capacity: int, **overrides) -> Profile:
         dram_gib=capacity / GIB,
         static_gib=0,
         kv_bytes_per_token=1,
-        prefill_tps=(10, 20),
-        decode_tps=(1, 2),
+        resource_timing=resource_timing(),
         max_batch=2,
         prefill_chunk_tokens=1024,
         kv_evict_s=0.2,
@@ -83,16 +84,16 @@ class SimulatorTests(unittest.TestCase):
         result = self.run_case(
             profile(40), Policy("shared"), Arrival(1, a), Arrival(2, b), Arrival(3, c, ticks(1)),
         )
-        self.assertEqual([job.terminal_at for job in result.jobs], [ticks(4.4), ticks(3.4), ticks(2.4)])
+        self.assertEqual([job.terminal_at for job in result.jobs], [ticks(4), ticks(2), ticks(3)])
         prefill = self.events("batch_start", batch="prefill")
         self.assertEqual(prefill[0]["job_ids"], [1, 2])
-        self.assertEqual(prefill[0]["duration_ns"], ticks(0.4))
+        self.assertEqual(prefill[0]["duration_ns"], ticks(1))
         decode = self.events("batch_start", batch="decode")
-        self.assertEqual([row["job_ids"] for row in decode], [[1, 2], [3, 1], [2, 1], [1]])
+        self.assertEqual([row["job_ids"] for row in decode], [[1, 2], [3, 1], [1]])
         self.assertEqual(decode[1]["kv_executing_bytes"], 5)
-        self.assertEqual(decode[1]["kv_resident_bytes"], 10)
+        self.assertEqual(decode[1]["kv_resident_bytes"], 5)
         self.assertEqual(result.counters["max_decode_batch"], 2)
-        self.assertEqual(result.counters["decode_batches"], 4)
+        self.assertEqual(result.counters["decode_batches"], 3)
 
     def test_retains_private_prefix_between_rounds(self):
         trace = Trace("retained", (window(8, 1, 2), Round(10, 0, 7)), 1, 2)
@@ -102,8 +103,8 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(job.counts["prefill_tokens"], 11)
         self.assertEqual(job.counts["reused_prompt_tokens"], 7)
         self.assertEqual(job.counts["reprefill_tokens"], 0)
-        self.assertEqual(job.terminal_at, ticks(4.1))
-        self.assertEqual(self.events("tool_start")[0]["kv_resident_bytes"], 9)
+        self.assertEqual(job.terminal_at, ticks(4))
+        self.assertEqual(self.events("tool_start")[0]["kv_resident_bytes"], 8)
         self.assertEqual(self.events("tool_start")[0]["kv_executing_bytes"], 0)
         self.assertEqual(self.events("tool_start")[0]["tool_resident_bytes"], 2)
         self.assertEqual(self.events("tool_start")[0]["tool_inflight_bytes"], 2)
@@ -113,20 +114,20 @@ class SimulatorTests(unittest.TestCase):
         job_trace = Trace("inference", (Round(6, 0),))
         arrivals = (Arrival(1, job_trace), Arrival(2, job_trace))
         fixed = self.run_case(profile(16), Policy("fixed", 50), *arrivals)
-        self.assertEqual(fixed.jobs[1].times["kv_memory_wait"], ticks(0.6))
+        self.assertEqual(fixed.jobs[1].times["kv_memory_wait"], ticks(1))
         blocked = self.events("memory_blocked", partition_stranded=True)
         self.assertEqual([(e["side_free_bytes"], e["total_free_bytes"]) for e in blocked], [(2, 10)])
         shared = self.run_case(profile(16), Policy("shared"), *arrivals)
         self.assertEqual(shared.jobs[1].times["kv_memory_wait"], 0)
-        self.assertEqual(shared.jobs[1].terminal_at, ticks(0.6))
-        self.assertEqual(fixed.jobs[1].terminal_at, ticks(1.2))
+        self.assertEqual(shared.jobs[1].terminal_at, ticks(1.2))
+        self.assertEqual(fixed.jobs[1].terminal_at, ticks(2))
 
-    def test_reprefill_is_exclusive_and_distinct_from_new_prefill(self):
+    def test_reprefill_shares_batch_with_new_prefill(self):
         a = Trace("evicted", (window(8, 0, 2), Round(6, 0, 5)), 1, 1)
         b = Trace("uses_all_reclaimable_kv", (Round(15, 0),))
         c = Trace("arrives_during_reprefill", (Round(1, 0),))
         result = self.run_case(
-            profile(16), Policy("shared"), Arrival(1, a), Arrival(2, b, ticks(1)), Arrival(3, c, ticks(2.9)),
+            profile(16), Policy("shared"), Arrival(1, a), Arrival(2, b, ticks(1)), Arrival(3, c, ticks(3)),
         )
         start, = self.events("evict_start", side="kv")
         finish, = self.events("evict_finish", side="kv")
@@ -135,15 +136,14 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(finish["released_bytes"], 8)
         b_admit, = self.events("admit", job_id=2)
         self.assertEqual(b_admit["at_ns"], finish["at_ns"])
-        restore, = self.events("reprefill_start")
-        restored, = self.events("reprefill_finish")
-        self.assertEqual(restore["tokens"], 5)
-        self.assertEqual(restored["at_ns"] - restore["at_ns"], ticks(0.5))
-        batches = self.events("batch_start")
-        self.assertFalse(any(restore["at_ns"] <= row["at_ns"] < restored["at_ns"] for row in batches))
+        restore, = [row for row in self.events("batch_start") if any(row["restore_tokens"])]
+        self.assertEqual(restore["job_ids"], [1, 3])
+        self.assertEqual(restore["restore_tokens"], [5, 0])
+        self.assertEqual(restore["new_tokens"], [1, 1])
+        self.assertEqual(restore["duration_ns"], ticks(1))
         self.assertEqual(result.jobs[0].counts["prefill_tokens"], 9)
         self.assertEqual(result.jobs[0].counts["reprefill_tokens"], 5)
-        self.assertEqual(result.jobs[2].counts["gpu_wait_during_reprefill_ns"], ticks(0.4))
+        self.assertEqual(result.jobs[0].terminal_at, result.jobs[2].terminal_at)
 
     def test_small_gap_preserves_a_reusable_kv_prefix(self):
         victim = Trace("victim", (window(8, 0, 2), Round(6, 0, 5)), 1, 1)
@@ -168,7 +168,7 @@ class SimulatorTests(unittest.TestCase):
         one_token = Trace("one_token", (Round(1, 0),))
         two_tokens = Trace("two_tokens", (Round(2, 0),))
         result = self.run_case(
-            profile(34, kv_bytes_per_token=4), Policy("shared"), Arrival(1, victim),
+            profile(34, kv_bytes_per_token=4, resource_timing=resource_timing(weight_s=0.1)), Policy("shared"), Arrival(1, victim),
             Arrival(2, one_token, ticks(1)), Arrival(3, two_tokens, ticks(1.5)),
         )
         starts = self.events("evict_start", job_id=1, side="kv")
@@ -186,7 +186,7 @@ class SimulatorTests(unittest.TestCase):
                           job.counts["reprefill_tokens"]), (8, 6, 2))
 
     def test_partial_eviction_cleans_up_victim_that_terminates_midflight(self):
-        victim = Trace("victim", (window(8, 0, 0.3),), 1, 1)
+        victim = Trace("victim", (window(8, 0, 0.1),), 1, 1)
         newcomer = Trace("newcomer", (Round(8, 0),))
         result = self.run_case(
             profile(16), Policy("shared"), Arrival(1, victim), Arrival(2, newcomer, ticks(1)),
@@ -266,12 +266,12 @@ class SimulatorTests(unittest.TestCase):
         b = Trace("idle_kv", (window(3, 0, 3),), 1, 1)
         c = Trace("needs_both", (Round(11, 0),))
         result = self.run_case(
-            profile(18), Policy("shared"), Arrival(1, a), Arrival(2, b), Arrival(3, c, ticks(1.5)),
+            profile(18), Policy("shared"), Arrival(1, a), Arrival(2, b), Arrival(3, c, ticks(2.5)),
         )
         reclaim, = self.events("reclaim_start")
         self.assertEqual(reclaim["victims"], [{"job_id": 2, "side": "kv"}, {"job_id": 1, "side": "tool"}])
         releases = self.events("evict_finish", requester_side="kv")
-        self.assertEqual([row["at_ns"] for row in releases], [ticks(1.7), ticks(2.25)])
+        self.assertEqual([row["at_ns"] for row in releases], [ticks(2.7), ticks(3.25)])
         self.assertEqual([row["released_bytes"] for row in releases], [3, 4])
         admitted, = self.events("admit", job_id=3)
         self.assertEqual(admitted["at_ns"], releases[-1]["at_ns"])
@@ -337,7 +337,7 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(prediction[3, "tool"].state, "blocked")
         self.assertEqual(prediction[4, "tool"].state, "blocked")
         self.assertEqual(prediction[2, "kv"].state, "known")
-        self.assertEqual(prediction[2, "kv"].submitted_at, ticks(10.4))
+        self.assertEqual(prediction[2, "kv"].submitted_at, ticks(11))
         self.assertEqual((rows, sim.events, dict(sim.held), dict(sim.counters)), before)
         self.assertEqual([reclaim.remaining for reclaim in sim.reclaims.values()], [1, 1])
         self.assertEqual(sim.jobs[0].slots["tool"].state, "evicting")
@@ -347,7 +347,7 @@ class SimulatorTests(unittest.TestCase):
         idle_tool = Trace("idle_tool", (window(4, 0, 1), window(0, 6, 1)), 4, 4)
         idle_kv = Trace("idle_kv", (window(3, 0, 3), Round(3, 0, 3)), 1, 1)
         newcomer = Trace("newcomer", (Round(9, 0),))
-        arrivals = (Arrival(1, idle_tool), Arrival(2, idle_kv), Arrival(3, newcomer, ticks(1.5)))
+        arrivals = (Arrival(1, idle_tool), Arrival(2, idle_kv), Arrival(3, newcomer, ticks(2.5)))
         self.run_case(profile(18), Policy("shared"), *arrivals)
         lru, = self.events("reclaim_start", job_id=3)
         self.assertEqual(lru["victims"], [{"job_id": 2, "side": "kv"}, {"job_id": 1, "side": "tool"}])
@@ -368,7 +368,7 @@ class SimulatorTests(unittest.TestCase):
         newcomer = Trace("newcomer", (Round(6, 0),))
         result = self.run_case(
             profile(18), Policy(BELADY_ORACLE), Arrival(1, idle_tool),
-            Arrival(2, idle_kv), Arrival(3, newcomer, ticks(1.5)),
+            Arrival(2, idle_kv), Arrival(3, newcomer, ticks(2.5)),
         )
         reclaim, = self.events("reclaim_start", job_id=3)
         self.assertEqual(reclaim["victims"], [{"job_id": 1, "side": "tool"}])
@@ -376,7 +376,7 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(result.jobs[1].counts["reused_prompt_tokens"], 3)
 
     def test_belady_protects_a_pending_request_before_forecast_requests(self):
-        idle_tool = Trace("idle_tool", (window(4, 0, 1), window(0, 6, 1)), 4, 4)
+        idle_tool = Trace("idle_tool", (window(4, 0, 0.4), window(0, 6, 1)), 4, 4)
         pending_kv = Trace("pending_kv", (window(3, 0, 3), Round(9, 0, 3)), 0, 5)
         newcomer = Trace("newcomer", (Round(9, 0),))
         self.run_case(
@@ -525,7 +525,7 @@ class SimulatorTests(unittest.TestCase):
         warm = Trace("warm_tool", (window(2, 0, 1), Round(4, 0, 2), window(8, 0, 1, 4)), 2, 2)
         releasing = Trace("releasing", (Round(0, 8), window(2, 0, 1, 1)))
         sim = Simulator(profile(14), Policy(BELADY_ORACLE), (Arrival(1, warm), Arrival(2, releasing)))
-        self.assertFalse(sim.replay(until=ticks(1.3)))
+        self.assertFalse(sim.replay(until=ticks(2.1)))
         self.assertEqual(sim.jobs[0].turn, 1)
         self.assertEqual(sim.jobs[0].slots["tool"].state, "idle")
         admitted = []
@@ -540,17 +540,17 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(prediction[1, "tool"].state, "blocked")
         self.assertIsNone(prediction[1, "tool"].submitted_at)
         self.assertEqual(prediction[2, "tool"].state, "known")
-        self.assertEqual(prediction[2, "tool"].submitted_at, ticks(8.5))
+        self.assertEqual(prediction[2, "tool"].submitted_at, ticks(9))
         self.assertNotIn((1, 2), admitted)
         self.assertIn((2, 1), admitted)
 
     def test_belady_forecast_allows_intermediate_admission_without_eviction(self):
         warm = Trace("warm_tool", (window(2, 0, 1), Round(4, 0, 2), window(8, 0, 1, 4)), 2, 2)
         sim = Simulator(profile(10), Policy(BELADY_ORACLE), (Arrival(1, warm),))
-        self.assertFalse(sim.replay(until=ticks(1.3)))
+        self.assertFalse(sim.replay(until=ticks(2.1)))
         prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
         self.assertEqual(prediction.state, "known")
-        self.assertEqual(prediction.submitted_at, ticks(1.8))
+        self.assertEqual(prediction.submitted_at, ticks(4))
         rows = []
         sim.log = rows.append
         sim.run()
@@ -574,7 +574,7 @@ class SimulatorTests(unittest.TestCase):
                 prediction = sim._forecast_submissions({(1, "tool")})[1, "tool"]
                 self.assertEqual(prediction.state, expected)
                 if expected == "known":
-                    self.assertEqual(prediction.submitted_at, ticks(2.5))
+                    self.assertEqual(prediction.submitted_at, ticks(4))
 
     def test_belady_forecast_blocks_dependency_on_inflight_eviction(self):
         warm = Trace("warm_tool", (window(6, 0, 1, 4),), 2, 2)
@@ -617,13 +617,13 @@ class SimulatorTests(unittest.TestCase):
                 )
                 admitted, = self.events("admit", job_id=1, side="kv", turn=2)
                 if expect_bypass:
-                    self.assertEqual(admitted["at_ns"], ticks(2.4))
+                    self.assertEqual(admitted["at_ns"], ticks(3))
                     self.assertTrue(admitted["resident_bypass"])
                     self.assertEqual(admitted["reservation_delta_bytes"], 1)
                     self.assertIsNone(admitted["head_at_ns"])
                 else:
-                    self.assertGreater(admitted["at_ns"], ticks(2.4))
-                    self.assertFalse(self.events("admit", job_id=1, resident_bypass=True, at_ns=ticks(2.4)))
+                    self.assertGreater(admitted["at_ns"], ticks(3))
+                    self.assertFalse(self.events("admit", job_id=1, resident_bypass=True, at_ns=ticks(3)))
 
     def test_trimmed_kv_bypasses_only_with_a_complete_reusable_prefix(self):
         trimmer = Trace("trimmer", (Round(8, 0),))
@@ -639,10 +639,10 @@ class SimulatorTests(unittest.TestCase):
                 admitted, = self.events("admit", job_id=1, side="kv", turn=2)
                 self.assertEqual(admitted["resident_bypass"], prefix == 7)
                 if prefix == 7:
-                    self.assertEqual(admitted["at_ns"], ticks(2.8))
+                    self.assertEqual(admitted["at_ns"], ticks(3))
                     self.assertEqual(result.jobs[0].counts["reused_prompt_tokens"], 7)
                 else:
-                    self.assertGreater(admitted["at_ns"], ticks(2.8))
+                    self.assertGreater(admitted["at_ns"], ticks(3))
 
     def test_resident_tool_bypasses_fifo_and_avoids_restore(self):
         warm = Trace("warm_tool", (window(0, 0, 1), window(0, 1, 1)), 6, 7)
@@ -664,7 +664,7 @@ class SimulatorTests(unittest.TestCase):
         head = Trace("head", (Round(4, 0),))
         self.run_case(
             profile(13), Policy("shared"), Arrival(1, victim),
-            Arrival(2, warm), Arrival(3, head, ticks(2.2)),
+            Arrival(2, warm), Arrival(3, head, ticks(2.5)),
         )
         reclaim, = self.events("reclaim_start", job_id=3)
         self.assertEqual(reclaim["kv_held_bytes"], 1)
@@ -720,7 +720,7 @@ class ParallelReclaimAccountingTests(unittest.TestCase):
                                  [(2, "tool"), (1, other_side)])
                 self.assertFalse(sim.replay(until=ticks(0.8)))
                 cold_admit, = [row for row in self.rows if row["event"] == "admit" and row["job_id"] == 4]
-                self.assertEqual(cold_admit["at_ns"], ticks(0.75 if side == "kv" else 0.4))
+                self.assertEqual(cold_admit["at_ns"], ticks(0.75))
                 self.assertFalse(cold_admit["resident_bypass"])
                 self.assertFalse(cold_admit.get("oracle_bypass", False))
                 if side == "kv":

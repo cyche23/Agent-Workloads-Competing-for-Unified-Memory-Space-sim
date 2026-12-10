@@ -18,7 +18,8 @@ BOUND_TICK_NS = TICKS_PER_SECOND // 10
 @dataclass(frozen=True)
 class RoundWork:
     inference_ns: int
-    gpu_work_ns: Fraction
+    prefill_work_ns: Fraction
+    decode_work_ns: Fraction
     kv_bytes: int
     tool_ns: int
     tool_bytes: int
@@ -34,17 +35,16 @@ class Bound:
 
 def workload(profile: Profile, arrivals: tuple[Arrival, ...]) -> tuple[tuple[RoundWork, ...], ...]:
     timing = Timing(profile)
-    if timing.resource is None:
-        prefill_rate = max(profile.prefill_tps[:profile.max_batch])
-        prefill_token = Fraction(TICKS_PER_SECOND) / Fraction(prefill_rate)
-        decode_steps = tuple(timing.decode_span_ns(size, 0) for size in range(1, profile.max_batch + 1))
-    else:
-        # Every prefill chunk pays at least its dense compute time, every decode step its weight cost.
-        prefill_token = Fraction(timing.dense_ns_per_token)
-        decode_steps = tuple(timing.decode_band(size)[0] for size in range(1, profile.max_batch + 1))
-    # Discount floating point arithmetic before the engine's upward round.
-    prefill_token *= 1 - Fraction(1, 2**50)
+    # Prefill and decode may overlap. Bound their work on separate relaxed
+    # servers, each of which has unit capacity in every real replay interval.
+    prefill_token = Fraction(timing.dense_ns_per_token) * (1 - Fraction(1, 2**50))
+    decode_steps = tuple(timing.decode_band(size)[0] for size in range(1, profile.max_batch + 1))
+    decode_step = min(decode_steps)
     decode_token = min(Fraction(step, size) for size, step in enumerate(decode_steps, 1))
+    if profile.max_batch > 1:
+        mixed_step = timing.prefill_ns(((0, 1),))
+        decode_step = min(decode_step, mixed_step)
+        decode_token = min(decode_token, Fraction(mixed_step, profile.max_batch - 1))
     jobs = []
     for arrival in arrivals:
         rounds = []
@@ -53,8 +53,8 @@ def workload(profile: Profile, arrivals: tuple[Arrival, ...]) -> tuple[tuple[Rou
             prefill = (round_.prompt - reused) * prefill_token
             decode = timing.decode_steps(round_)
             rounds.append(RoundWork(
-                floor(prefill) + decode * min(decode_steps),
-                prefill + decode * decode_token,
+                floor(prefill) + decode * decode_step,
+                prefill, decode * decode_token,
                 timing.peak_kv_bytes(round_),
                 round_.tool_ns, arrival.trace.tool_peak,
             ))
@@ -85,15 +85,17 @@ def srpt_flow_ns(work: list[tuple[int, int]]) -> int:
     return flow
 
 
-def gpu_work(rounds: tuple[RoundWork, ...]) -> Fraction:
-    return sum((round_.gpu_work_ns for round_ in rounds), start=Fraction(0))
+def gpu_work(rounds: tuple[RoundWork, ...], kind: str) -> Fraction:
+    return sum((getattr(round_, f"{kind}_work_ns") for round_ in rounds), start=Fraction(0))
 
 
 def analytic_bound(arrivals: tuple[Arrival, ...], work: tuple[tuple[RoundWork, ...], ...]) -> int:
     chain = sum(item.inference_ns + item.tool_ns for rounds in work for item in rounds)
     # All mandatory tokens complete by the start of the last round's tool, if
     # present, so its window remains an additive tail even in the GPU relaxation.
-    gpu = srpt_flow_ns([(arrival.at_ns, floor(gpu_work(rounds))) for arrival, rounds in zip(arrivals, work)])
+    gpu = max(srpt_flow_ns([(arrival.at_ns, floor(gpu_work(rounds, kind)))
+                            for arrival, rounds in zip(arrivals, work)])
+              for kind in ("prefill", "decode"))
     return max(chain, gpu + sum(rounds[-1].tool_ns for rounds in work))
 
 
@@ -151,7 +153,8 @@ def lower_bound(
         last_ends.append(end)
         complete = model.new_int_var(0, horizon, f"complete_{arrival.job_id}")
         model.add(complete >= previous_end)
-        model.add(end - first_starts[-1] >= floor(gpu_work(rounds) / unit))
+        for kind in ("prefill", "decode"):
+            model.add(end - first_starts[-1] >= floor(gpu_work(rounds, kind) / unit))
         completions.append(complete)
 
     if len(arrivals) > 1:
@@ -159,7 +162,8 @@ def lower_bound(
         last = model.new_int_var(0, horizon, "last_inference")
         model.add_min_equality(first, first_starts)
         model.add_max_equality(last, last_ends)
-        model.add(last - first >= floor(sum(map(gpu_work, work)) / unit))
+        for kind in ("prefill", "decode"):
+            model.add(last - first >= floor(sum(gpu_work(rounds, kind) for rounds in work) / unit))
 
     model.add_cumulative(intervals, demands, profile.capacity)
     arrival_sum = sum(arrival.at_ns for arrival in arrivals)

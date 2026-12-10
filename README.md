@@ -34,9 +34,11 @@ CLI 与 Python API 使用同一套默认值和校验。仍支持 `CONFIG = Exper
 
 ### Jetson 推理计时
 
-默认配置加载 [AGX Orin MAXN、Qwen3-1.7B BF16 标定](sim/data/orin_timing.json)。`Profile.resource_timing` 包含模型权重、稠密参数量、attention 几何及有效算力和带宽系数。`compute_scale` 和 `bandwidth_scale` 是相对参考设备的倍率。换模型时用 `model=ModelGeometry(...)` 给出新模型数据，并设置 `Profile.kv_bytes_per_token`。`static_gib` 仍用于确定统一内存预算。设备倍率、模型或 KV 格式变化，以及超出实机校准范围的形状，会标为外推并继续重放。
+所有推理统一使用算力/访存瓶颈计时模型，`Profile.resource_timing` 为必填项，不接受 `None`；已删除 `prefill_tps`、`decode_tps`。默认配置加载 [AGX Orin MAXN、Qwen3-1.7B BF16 标定](sim/data/orin_timing.json)。`Profile.resource_timing` 包含模型权重、稠密参数量、attention 几何及有效算力和带宽系数。`compute_scale` 和 `bandwidth_scale` 是相对参考设备的倍率。换模型时用 `model=ModelGeometry(...)` 给出新模型数据，并设置 `Profile.kv_bytes_per_token`。`static_gib` 仍用于确定统一内存预算。设备倍率、模型或 KV 格式变化，以及超出实机校准范围的形状，会标为外推并继续重放。
 
-Prefill 按 FIFO 分配全批 2048 个新增 token 的预算，耗时由权重读取、稠密计算、因果 attention、缓存前缀 tile 和完成首 token 的请求数估计。最后一块 prefill 产出首 token，后续 decode 每步产出每请求一个 token。Decode 按三个 batch 区间估计权重读取时间和 KV 带宽，使用本步的实际上下文总量。KV 重算独占 GPU，按同一 prefill 分块口径计时。
+Prefill 按 FIFO 分配全批 `prefill_chunk_tokens`（默认 2048）个 token 的预算，重算与新增 prompt 共同消耗该预算。丢失前缀的请求与普通 prefill 共用队列；同请求可以在一个 chunk 内先重算，再接续新增 prompt。每批优先选 prefill，再用 decode 请求补齐 `max_batch` 的剩余名额。未完成请求返回各自队尾，新到达请求在下个批次边界参与调度；prefill 持续满批时 decode 等待。
+
+含 prefill 的批次仅按 prefill 成员估计耗时，计入权重读取、稠密计算、因果 attention、缓存前缀 tile 和完成首 token 的请求数。混批中的每个 decode 请求同步推进一个 token，不增加该批耗时，也不消耗 prefill token 预算。这是明确采用的混批近似，不代表实机混批已标定。请求全部重算和新增 prompt 完成后，最后一块 prefill 产出一次首 token；后续 decode 每步产出每请求一个 token。纯 decode 批次继续按三个 batch 区间估计权重读取时间和 KV 带宽，使用本步的实际上下文总量，并保留多步合并优化。
 
 ```python
 from experiment_config import CONFIG
@@ -50,7 +52,11 @@ approximate = timing.prefill_from_totals(batch=2, new_tokens=192, total_context=
 
 Prefill 成员用 `(缓存前缀, 新增 token)` 表示。只知道聚合量时，`prefill_from_totals` 将总量均匀分配给成员并标记形状近似。Decode 的 `context` 包括本步新写入的位置，`steps` 可选，默认 1。吞吐可用批次处理的 token 数除以耗时换算。
 
-2048-token 实机留出回放中，decode 累计时长偏差满足 10% 门槛，prefill 累计时长低估约 12%。默认运行仍使用函数模型。`config.json` 保存生效参数，`status.json` 和 `report.md` 标记计时标定状态，`runs.csv` 提供各阶段外推批次数和 GPU 时间占比。要复算旧时延模型，设 `resource_timing=None`。复算旧样例的内存布局时同时使用旧的 `kv_bytes_per_token=109 * 1024`。
+2048-token 实机留出回放中，decode 累计时长偏差满足 10% 门槛，prefill 累计时长低估约 12%。默认运行仍使用函数模型。`config.json` 保存生效参数，`status.json` 和 `report.md` 标记计时标定状态，`runs.csv` 提供各阶段外推批次数和 GPU 时间占比。旧吞吐率时延模型已删除，旧配置需移除吞吐率字段并显式提供 `ResourceTiming`。
+
+重算执行时间统一计入任务的 `prefill_s` 和运行的 `prefill_gpu_s`，`reprefill_tokens` 仍单独记录重算量。混批 GPU 时间全部计入 `prefill_gpu_s`，`decode_gpu_s` 仅统计纯 decode 批次，二者之和为 GPU 服务时间。删除独立的 `reprefill_s`、`reprefill_gpu_s`、重算外推时间及 `gpu_wait_during_reprefill_s`；外推指标只保留 prefill/decode 两类。`mixed_batches` 统计混合批次；`decode_batches` 包含混批中的单步推进；最大 prefill/decode batch 分别统计该类型成员数。
+
+`batch_start` / `batch_finish` 事件用 `batch="mixed"` 表示混批，以同序的 `job_ids`、`member_kinds`、`context_tokens`、`tokens`、`restore_tokens` 和 `new_tokens` 记录成员快照，替代独立重算事件。Prefill 的上下文为已驻留前缀，decode 的上下文包括本步新写入位置。Productive 内存积分按成员统计：纯重算成员排除，处理新增 prompt 或 decode 的成员计入；混批中同时重算并处理新增 prompt 的成员整段计入。
 
 ## 接入其他轨迹
 
@@ -113,7 +119,7 @@ done
 ## 数据与内存账本
 
 - 按推理请求 ID 关联工具调用。一轮中重叠的工具区间按时长并集重放。常驻量和峰值分别取有效空闲样本中位数和有效执行样本最大值，也可以提供同一工具环境的实测标定值。迁移后的默认样例保留原批次的采样统计范围。
-- 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。按配置的推理计时函数推进每批 token。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，恢复在批边界独占 GPU。
+- 每轮按轨迹中的输入和输出 token 数重放。同一 Agent 的可复用前缀也由轨迹提供，未知值按 0 重放。按配置的推理计时函数推进每批 token。每次准入预留当轮峰值 KV，推理推进时把预留量转为物理驻留。恢复时只重算丢失的可复用前缀，重算进入普通 prefill 队列，可与其他 prefill 和 decode 请求共同推进。
 - 工具保留环境常驻量，工作期间占用执行峰值。空闲环境经过保存、写入与释放阶段后才交还 DRAM。恢复预留执行与恢复峰值中的较大值，读盘和恢复可以与其他 agent 的执行重叠。磁盘读写使用同一个 FIFO 通道。历史恢复总时长用于校准，读盘份额是配置代理。
 - 固定分区在扣除静态保留后限制每侧额度，两侧各用自己的 FIFO 和本侧 LRU，每侧最多一笔回收。共享池把推理与工具申请放进统一 FIFO，按请求顺序直接准入或启动全局回收；已启动回收的请求不再阻挡下一笔普通请求，多笔回收可以同时进行。最早尚未启动回收的请求若无法凑够容量或自身正在被驱逐，仍阻挡后续普通请求。KV 按剩余缺口向上取整到完整 token，从尾部驱逐并保留连续前缀。工具环境整份释放，每次 KV 驱逐沿用 `kv_evict_s`。
 - 每笔回收独立预留空闲空间，只在其驱逐实际完成后补入释放的内存，多余部分回到公共空闲空间；其他请求不能使用这笔预留。回收期间保护请求在申请侧已有的驻留，另一侧仍可回收，同一对象不能被同时驱逐。请求等待自己的全部驱逐完成后即可准入，允许后发先至；自然释放的空间不触发提前准入，也不取消已启动的驱逐。工具保存和释放阶段可重叠，磁盘读写仍使用同一个 FIFO 通道。Belady 和离线 Oracle 共用这一并行回收机制。
@@ -158,7 +164,7 @@ Belady 将无用尾部与其他 `never` 对象合并排序，组内统一按 LRU
 
 搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。全轨迹 Oracle 保留原有回收候选，并增加跨对象组合无用尾部的候选；恢复成本只计算实际丢失的有效前缀，释放无用尾部的恢复成本为零，但仍收取驱逐耗时。主动驱逐既可释放整份空闲对象，也可只释放 KV 无用尾部。尾部候选不强制优先执行，最终由完整回放选择。调度动作的 `victim_release_bytes` 与 `victims` 一一对应；主动驱逐的 `release_bytes` 为 0 时沿用整对象驱逐，否则使用明确释放量。搜索与回放使用相同释放量。`oracle.rollouts` 默认为每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
 
-累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链及单 GPU 必做工作量。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`oracle.solve_s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
+累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链，并分别对 prefill、decode 必做工作量构造单位容量服务器松弛，取较大的下界；两类工作可能在混批中重叠，不直接相加。Decode 下界同时覆盖纯 decode 与混批单步耗时。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`oracle.solve_s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
 
 完整运行汇总 `burst` 的所有并发度和 seed，并按基线分别验收。双方均完成全部任务且累计 `U < B` 时，该基线的对比通过。`comparisons.csv` 每个 workload 有两条基线对比记录，含实际固定分区比例、整数纳秒结果、上下界、完成数、失败原因和利用率。配对双方均全量完成时才计算 `B−U`。`oracle_schedules.json` 与 `events.jsonl.gz` 记录获选动作及其实际回放。`status.json` 的 `by_baseline` 记录各基线的汇总结论。替换实验 config 或 trace 后可直接使用同一命令重新生成到达、候选和下界。
 
@@ -212,7 +218,7 @@ python -m sim plot-memory \
   --out "results/offline-oracle-quick-memory"
 ```
 
-图中使用仿真分钟和 GiB。**物理驻留**为推理 KV 与工具当前占用的字节数，包含空闲或等待释放的状态。**正在执行**为当前 prefill、decode、reprefill 批次的驻留 KV，加上执行调用、读取 checkpoint 或恢复中的工具内存。磁盘排队期间，恢复内存只计入物理驻留。两条曲线的差值表示未参与当前执行的驻留量。
+图中使用仿真分钟和 GiB。**物理驻留**为推理 KV 与工具当前占用的字节数，包含空闲或等待释放的状态。**正在执行**为当前 prefill（含重算）、decode 或混合批次的全部成员驻留 KV，加上执行调用、读取 checkpoint 或恢复中的工具内存。磁盘排队期间，恢复内存只计入物理驻留。两条曲线的差值表示未参与当前执行的驻留量。
 
 每个点按各状态在该分钟内持续的仿真时间计算加权平均，最后不足一分钟按实际时长计算。水平虚线表示总 DRAM 扣除模型和系统静态保留量后的预算。每个面板标题用同一预算作分母，分别给出全程时间加权的平均驻留占用（`mean resident / budget`）和平均执行占用（`mean active / budget`）。
 
@@ -245,7 +251,7 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 
 用 `Policy("belady_oracle")` 调用 `Simulator.run()` 即可运行 Belady。全轨迹 Oracle 通过 `search_variant(..., budget=...)` 搜索并回放，也可以用 `search_variant(..., replay=False)` 取得候选后交给 `replay_candidate()`。直接以全轨迹 Oracle 策略调用 `Simulator.run()` 时需要传入 `admission` 控制器。完整实验入口为 `run_experiment(config, config_file, out, quick=False, *, workload, workload_file=None, dry_run=False)`。原来的 `OfflineOptions` 和单独的 `offline=` 参数已由 `RunConfig` 中的 `oracle`、`execution` 替代。
 
-`config.json` 的 `schema_version` 为 5，保存系统配置与独立 `workload`。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 包含 `workload_name`、`workload_fingerprint`，Agent 行包含 `group`、`class_id`。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。
+`config.json` 的 `schema_version` 为 6，保存系统配置与独立 `workload`，设备配置只接受资源瓶颈模型。`plan.json` 的 `schema_version` 为 3，新增采样摘要和各并发度的实际配额。CSV 包含 `workload_name`、`workload_fingerprint`，Agent 行包含 `group`、`class_id`。`Experiment` 只保留 `profile`、`concurrency`、`inference_splits` 和 `seeds`。Python 调用方用 `load_workload(path)` 加载配方，或直接构造 `WorkloadConfig`；后者的 dataset 路径由调用方负责解析。`build_plan(config, traces, quick=False, *, workload, provenance=None)` 使用 `load_traces()` 返回的 provenance 解析类别和元数据筛选。
 
 ## 一次性运行脚本
 ```bash
@@ -258,10 +264,7 @@ python -m sim plot-memory \
   --case burst/n8/seed0/shared \
   --case burst/n8/seed0/oracle_offline_no_prefetch \
   --case burst/n8/seed0/belady_oracle \
-  --case burst/n4/seed0/fixed90 \
-  --case burst/n4/seed0/shared \
-  --case burst/n4/seed0/oracle_offline_no_prefetch \
-  --case burst/n4/seed0/belady_oracle \
+  --case burst/n8/seed0/relaxed \
   --out "${sim_run_dir}-memory"
 python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 ```

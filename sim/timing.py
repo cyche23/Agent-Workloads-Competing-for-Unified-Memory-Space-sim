@@ -118,9 +118,6 @@ class Timing:
     def __init__(self, profile: "Profile"):
         self.profile = profile
         self.resource = resource = profile.resource_timing
-        if resource is None:
-            return
-
         model = resource.geometry
         self.dense_ns_per_token = TICKS_PER_SECOND * (2 * model.dense_parameters) / (
             resource.dense_flops_per_s * resource.compute_scale
@@ -161,7 +158,7 @@ class Timing:
         return prefix
 
     def first_from_prefill(self, round_: "Round") -> bool:
-        return self.resource is not None and round_.prompt > 0 and round_.output > 0
+        return round_.prompt > 0 and round_.output > 0
 
     def decode_steps(self, round_: "Round") -> int:
         return round_.output - self.first_from_prefill(round_)
@@ -171,8 +168,6 @@ class Timing:
 
     def prefill_ns(self, members: PrefillMembers, finishing: int = 0) -> int:
         added = sum(new for _, new in members)
-        if self.resource is None:
-            return max(1, ceil(TICKS_PER_SECOND * added / self.profile.prefill_tps[len(members) - 1]))
         causal_pairs = sum(new * (new + 1) // 2 for _, new in members)
         prefix = sum(cached for cached, _ in members)
         extra_tiles = sum(cached * ((new - 1) // self.tile) for cached, new in members)
@@ -194,8 +189,6 @@ class Timing:
 
     def prefill_extrapolated(self, members: PrefillMembers) -> bool:
         resource = self.resource
-        if resource is None:
-            return False
         return (self.off_reference or len(members) > resource.reference_max_batch
                 or sum(p + n for p, n in members) > resource.reference_kv_pool_tokens
                 or sum(n for _, n in members) > self.profile.prefill_chunk_tokens
@@ -203,7 +196,7 @@ class Timing:
                        for p, n in members))
 
     def prefill_chunks(self, prefix: int, tokens: int) -> Iterator[PrefillMembers]:
-        chunk = self.profile.prefill_chunk_tokens if self.resource else max(1, tokens)
+        chunk = self.profile.prefill_chunk_tokens
         for offset in range(0, tokens, chunk):
             yield ((prefix + offset, min(chunk, tokens - offset)),)
 
@@ -212,9 +205,6 @@ class Timing:
 
     def decode_span_ns(self, batch: int, context: int, steps: int = 1) -> int:
         """Sum integer step times. Context includes the positions written in step one."""
-        if self.resource is None:
-            step = max(1, ceil(TICKS_PER_SECOND * batch / self.profile.decode_tps[batch - 1]))
-            return step * steps
         base, slope, knee = self.decode_band(batch)
         first = min(steps, max(0, (knee - context + batch - 1) // batch))
         count = steps - first
@@ -222,8 +212,6 @@ class Timing:
         return base * steps + slope * kv_tokens
 
     def decode_steps_before(self, batch: int, context: int, limit: int, budget_ns: int) -> int:
-        if self.resource is None:
-            return min(limit, max(1, budget_ns // self.decode_span_ns(batch, context)))
         # An already-dispatched step can finish after the next external event.
         low, high = 1, limit
         while low < high:
@@ -236,8 +224,6 @@ class Timing:
 
     def decode_extrapolated(self, contexts: tuple[int, ...], steps: int, duration_ns: int) -> tuple[int, int]:
         resource = self.resource
-        if resource is None:
-            return 0, 0
         batch, total = len(contexts), sum(contexts)
         if self.off_reference or batch > resource.reference_max_batch:
             return steps, duration_ns
@@ -248,9 +234,6 @@ class Timing:
         return steps - covered, duration_ns - self.decode_span_ns(batch, total + first * batch, covered)
 
     def single_request_ns(self, prefix: int, prefill: int, decode: int, *, emits_first: bool) -> int:
-        if self.resource is None:
-            return (ceil(TICKS_PER_SECOND * prefill / self.profile.prefill_tps[0])
-                    + ceil(TICKS_PER_SECOND * decode / self.profile.decode_tps[0]))
         prefill_ns = 0
         for members in self.prefill_chunks(prefix, prefill):
             cached, added = members[0]
