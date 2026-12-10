@@ -536,9 +536,9 @@ class Simulator:
             if result.state == "never":
                 return (3, 0, 0)
             if result.state == "blocked":
-                return (0, 0, 0)
+                return (2, 0, 0)
             assert result.submitted_at is not None and result.order is not None
-            return (1 if identity in pending else 2, result.submitted_at, result.order)
+            return (0 if identity in pending else 1, result.submitted_at, result.order)
 
         # Stable sorting preserves LRU within both the never and blocked groups.
         return sorted(slices, key=next_use, reverse=True)

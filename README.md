@@ -120,7 +120,7 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 | --- | --- |
 | `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
 | `shared` | 使用同预算共享池，统一 FIFO 启动、并行全局回收、驻留命中直通和全局 LRU。 |
-| `belady_oracle` | 沿用 `shared` 的准入和回收机制，将无用 KV 尾部归入 `never`，其余部分按下一次内存申请选择驱逐顺序；返回时间因另一侧准入阻塞而未知的对象最后按 LRU 回收。 |
+| `belady_oracle` | 沿用 `shared` 的准入和回收机制，将无用 KV 尾部归入 `never`；按 `never > blocked > known` 选择驱逐顺序，`never` 和 `blocked` 组内按 LRU，`known` 按下一次内存申请排序。 |
 | `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策，支持无用 KV 尾部的部分回收。工具和 KV 恢复由实际请求触发。 |
 | `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
 
@@ -132,7 +132,7 @@ Belady 把每个 Agent 的 KV 和工具环境作为两个驻留对象。遇到�
 
 Belady 将无用尾部与其他 `never` 对象合并排序，组内统一按 LRU，不额外优先 KV 尾部；有效前缀独立沿用原有的未来申请预测。若 100 token 的 KV 只有前 60 token 会复用，选中其尾部时最多只能以 `never` 优先级回收 40 token，剩余缺口须继续按候选排序选择。一个对象的尾部与前缀均被选中时合并为一次物理驱逐，只收取一次 `kv_evict_s`。fixed/shared 的驱逐决策不读取此分类，仍按原有整对象 LRU 和按缺口部分释放规则运行；relaxed 不新增驱逐。
 
-驱逐依次选择 `never`、预测中提交最晚的 `known`、已经提交但仍在排队的 `known`，最后才在 `blocked` 中按 LRU 选择。同纳秒申请按提交顺序倒序，`never` 组内也按 LRU。每次回收仅生成一次排序，选够空间即停止。KV 从尾部按缺口释放完整 token，工具环境整份释放，实际准入等待内存物理释放。预测不包含本次所选驱逐产生的后续影响，驱逐收益以实际配对回放衡量。
+驱逐依次选择 `never`、`blocked`、预测中提交最晚的 `known`、已经提交但仍在排队的 `known`。`never` 和 `blocked` 组内按 LRU；`known` 的同纳秒申请按提交顺序倒序。每次回收仅生成一次排序，选够空间即停止。KV 从尾部按缺口释放完整 token，工具环境整份释放，实际准入等待内存物理释放。预测不包含本次所选驱逐产生的后续影响，驱逐收益以实际配对回放衡量。
 
 `belady_comparisons.csv` 按同一 workload 和 seed 对比 Belady 与共享池 LRU。双方全量完成时，累计端到端时延差为 `shared − belady_oracle`，正值表示 Belady 更快。如果任一方未完成全部任务，则记录完成数和失败原因，时延差留空。
 
@@ -231,7 +231,7 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
 conda activate aws-py310
-python -m sim run --config experiment_config.py --workload workloads/swe_masking.py --out "$sim_run_dir" --quick
+python -m sim run --config experiment_config.py --workload workloads/swe_three_traces.py --out "$sim_run_dir" --quick
 python -m sim plot-memory \
   --run "$sim_run_dir" \
   --case burst/n8/seed0/fixed90 \

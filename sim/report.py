@@ -72,7 +72,8 @@ def format_belady_report(rows: list[dict]) -> str:
         "## 共享池 Belady 对照",
         "",
         "`shared` 使用 LRU，`belady_oracle` 从当前状态滚动预测两侧的下一次内存申请。"
-        "预测保留真实容量且不启动新驱逐；依赖另一侧准入阻塞而无法确定返回时间的对象记为 `blocked`，最后按 LRU 回收。"
+        "预测保留真实容量且不启动新驱逐；依赖另一侧准入阻塞而无法确定返回时间的对象记为 `blocked`。"
+        "驱逐顺序为 `never > blocked > known`，`never` 和 `blocked` 组内按 LRU 回收。"
         "两组使用相同的动态内存预算和准入规则。"
         "累计时延从各任务原始到达开始计时，双方全量完成时计算时延差。",
         "",

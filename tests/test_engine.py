@@ -467,8 +467,8 @@ class SimulatorTests(unittest.TestCase):
             sim.submit(job, "kv")
         return sim
 
-    def test_belady_orders_never_future_pending_then_blocked_lru(self):
-        expected = [(1, "tool"), (2, "kv"), (3, "kv"), (4, "kv"), (6, "tool"), (5, "tool")]
+    def test_belady_orders_never_blocked_lru_then_future_pending(self):
+        expected = [(1, "tool"), (6, "tool"), (5, "tool"), (2, "kv"), (3, "kv"), (4, "kv")]
         for target in (6, 8, 10, 12):
             with self.subTest(target=target):
                 self.log = []
