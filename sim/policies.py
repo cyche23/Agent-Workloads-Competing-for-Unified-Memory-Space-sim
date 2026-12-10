@@ -21,9 +21,9 @@ class PolicySpec:
 POLICY_SPECS = {
     "fixed": PolicySpec("per_side_fifo", "per_side_lru_with_partial_kv", global_queue=False, baseline=True),
     "shared": PolicySpec("global_fifo_with_resident_hits", "global_lru_with_partial_kv", baseline=True),
-    BELADY_ORACLE: PolicySpec("global_fifo_with_resident_hits", "rolling_belady_with_partial_kv"),
+    BELADY_ORACLE: PolicySpec("global_fifo_with_resident_hits", "rolling_belady_with_never_used_kv_slices"),
     OFFLINE_ORACLE: PolicySpec(
-        "whole_trace_program_and_round_search", "whole_trace_search_with_partial_kv", queues_programs=True,
+        "whole_trace_program_and_round_search", "whole_trace_search_with_never_used_kv_slices", queues_programs=True,
     ),
     "relaxed": PolicySpec("global_fifo_with_resident_hits", "none", enforce_capacity=False),
 }

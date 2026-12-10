@@ -1,11 +1,11 @@
 """Search executable offline schedules using the device replay as the evaluator."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil
 
 from .config import DEFAULT_ROLLOUTS, Profile, TICKS_PER_SECOND, ticks
-from .engine import SIDES, Arrival, Job, Request, RunResult, Simulator
+from .engine import SIDES, Arrival, EvictionSlice, Job, Request, RunResult, Simulator
 from .policies import OFFLINE_POLICIES, Policy, Side
 from .report import total_flow_ns
 
@@ -20,6 +20,8 @@ class Action:
     turn: int
     side: str = ""
     victims: tuple[tuple[int, Side], ...] = ()
+    victim_release_bytes: tuple[int, ...] = ()
+    release_bytes: int = 0  # Zero preserves the original whole-object proactive eviction.
 
 
 @dataclass(frozen=True)
@@ -108,8 +110,19 @@ class Controller:
         expected = edits[self.applied] if self.applied < len(edits) else None
         selected = None
         if expected and (expected.at_ns, expected.epoch, expected.layer) == (sim.now, sim.admission_epoch, layer):
-            assert any(expected.action == action for action, _ in options), expected
-            selected = expected.action
+            comparable = expected.action
+            if comparable.kind == "reclaim" and not comparable.victim_release_bytes:
+                # Old actions specify only victim identities. Match the original
+                # gap-based releases rather than an arbitrary partial plan.
+                request = next(r for r in sim.waiting["global"]
+                               if r.job.id == comparable.job_id and r.side == comparable.side)
+                shortfall = sim.target(request) - request.job.slots[request.side].resident - sim.free_bytes()
+                slices = [EvictionSlice(self.jobs[job_id], side, self.jobs[job_id].slots[side].resident)
+                          for job_id, side in comparable.victims]
+                plan = sim.plan_evictions(slices, shortfall)
+                comparable = replace(comparable, victim_release_bytes=tuple(release for _, _, release in plan))
+            assert any(comparable == action for action, _ in options), expected
+            selected = comparable
 
         if self.collect:
             choices = self.alternatives[layer]
@@ -127,7 +140,8 @@ class Controller:
             if sim.log is not None:
                 sim.record("offline_oracle_edit", self.jobs[selected.job_id], epoch=sim.admission_epoch,
                            layer=layer, action=selected.kind, side=selected.side,
-                           victims=selected.victims, for_turn=selected.turn + 1)
+                           victims=selected.victims, victim_release_bytes=selected.victim_release_bytes,
+                           release_bytes=selected.release_bytes, for_turn=selected.turn + 1)
         return selected
 
     def neighbors(self) -> tuple[Schedule, ...]:
@@ -224,8 +238,11 @@ class Controller:
             if shortfall <= 0 and request is not default:
                 options.append((Action("admit", job.id, job.turn, side), (0, *priority)))
             elif shortfall > 0 and blocked:
-                for victims in self.victim_sets(request, shortfall, skip_lru=request is default):
-                    options.append((Action("reclaim", job.id, job.turn, side, victims), (1, *priority)))
+                for victims, releases in self.victim_sets(request, shortfall, skip_lru=request is default):
+                    cost = sum(self.victim_cost(self.jobs[identity], victim_side, release)
+                               for (identity, victim_side), release in zip(victims, releases))
+                    options.append((Action("reclaim", job.id, job.turn, side, victims, releases),
+                                    (1, *priority, cost, len(victims))))
         if self.progress_possible() and (blocked or len(queue) > 1 or sim.program_queue):
             options.append((Action("wait", head.job.id, head.job.turn, head.side),
                             (2, -head.job.turn, self.future[head.job.id].remaining[head.job.turn], head.order)))
@@ -241,7 +258,8 @@ class Controller:
         if action.kind == "reclaim":
             victims = [(self.jobs[job_id], side) for job_id, side in action.victims]
             sim.start_reclaim(request, sim.target(request) - request.job.slots[request.side].resident,
-                              free, victims, oracle_bypass=request is not head)
+                              free, victims, oracle_bypass=request is not head,
+                              victim_release_bytes=action.victim_release_bytes or None)
         else:
             self.start_request(request, head, hit)
         return True
@@ -277,37 +295,63 @@ class Controller:
             return max(0, job.phase_since + job.round.tool_ns - self.sim.now)
         return job.round.tool_ns
 
-    def victim_key(self, item: tuple[Job, Side]) -> tuple:
+    def victim_cost(self, job: Job, side: Side, release_bytes: int, *, already_released: int = 0) -> int:
+        """Restore only the useful prefix lost by this tail-first release."""
         sim = self.sim
-        job, side = item
-        turn, eta = self.future_use(job, side)
-        resident = job.slots[side].resident
+        turn, _ = self.future_use(job, side)
         if turn is None:
-            cost = 0
-        elif side == "kv":
-            prefix = int(job.arrival.trace.rounds[turn].prefix * sim.profile.prefix_fraction)
-            tokens = min(prefix, resident // sim.profile.kv_bytes_per_token)
-            cost = ceil(TICKS_PER_SECOND * tokens / sim.profile.prefill_tps[0])
-        else:
-            cost = ticks(sim.profile.tool_read_s + sim.profile.tool_restore_s)
-        return (cost / resident, -eta, job.id, side)
+            return 0
+        if side == "tool":
+            return ticks(sim.profile.tool_read_s + sim.profile.tool_restore_s)
+        slot = job.slots["kv"]
+        limit = slot.reuse_limit_bytes
+        if limit is None:
+            limit = int(job.arrival.trace.rounds[turn].prefix * sim.profile.prefix_fraction) * sim.profile.kv_bytes_per_token
+        never = max(0, slot.resident - limit)
+        lost = max(0, already_released + release_bytes - never) - max(0, already_released - never)
+        tokens = lost // sim.profile.kv_bytes_per_token
+        return ceil(TICKS_PER_SECOND * tokens / sim.profile.prefill_tps[0])
+
+    def victim_key(
+        self, item: tuple[Job, Side], release_bytes: int | None = None, *, already_released: int = 0,
+    ) -> tuple:
+        job, side = item
+        _, eta = self.future_use(job, side)
+        release = job.slots[side].resident if release_bytes is None else release_bytes
+        cost = self.victim_cost(job, side, release, already_released=already_released)
+        return (cost / release, -eta, job.id, side)
 
     def victim_sets(self, request: Request, shortfall: int, *, skip_lru: bool) -> tuple:
         sim = self.sim
         lru = sim.eviction_candidates(request)
         plans = []
+
+        def add(order: list[EvictionSlice]) -> None:
+            plan = sim.plan_evictions(order, shortfall)
+            if not plan:
+                return
+            identity = (tuple((job.id, side) for job, side, _ in plan),
+                        tuple(release for _, _, release in plan))
+            if identity not in plans:
+                plans.append(identity)
+
         for order in (lru, sorted(lru, key=self.victim_key),
                       sorted(lru, key=lambda item: -item[0].slots[item[1]].resident)):
-            released = 0
-            plan = []
-            for job, side in order:
-                plan.append((job.id, side))
-                released += job.slots[side].resident
-                if released >= shortfall:
-                    identity = tuple(plan)
-                    if identity not in plans:
-                        plans.append(identity)
-                    break
+            add([EvictionSlice(job, side, job.slots[side].resident) for job, side in order])
+
+        slices = sim.eviction_slices(lru)
+
+        def slice_key(slice_: EvictionSlice) -> tuple:
+            job, side = slice_.job, slice_.side
+            release = slice_.limit_bytes
+            if side == "kv":
+                token_bytes = sim.profile.kv_bytes_per_token
+                release = min(release, ((shortfall + token_bytes - 1) // token_bytes) * token_bytes)
+            already = job.slots[side].never_used_bytes if side == "kv" and not slice_.never_used else 0
+            return self.victim_key((job, side), release, already_released=already)
+
+        add(sorted(slices, key=lambda slice_: not slice_.never_used))
+        add(sorted(slices, key=slice_key))
         return tuple(plans[1:] if skip_lru else plans)
 
     def evict_idle(self) -> bool:
@@ -325,6 +369,10 @@ class Controller:
                 slot = job.slots[side]
                 if slot.state != "idle" or not slot.resident:
                     continue
+                if side == "kv" and slot.never_used_bytes:
+                    release = slot.never_used_bytes
+                    options.append((Action("evict", job.id, job.turn, side, release_bytes=release),
+                                    (False, free, *self.victim_key((job, side), release))))
                 turn, eta = self.future_use(job, side)
                 if turn is None or eta > 0:
                     options.append((Action("evict", job.id, job.turn, side),
@@ -332,7 +380,7 @@ class Controller:
         action = self.choose("memory", options)
         if action is None:
             return False
-        sim.start_eviction(self.jobs[action.job_id], action.side)
+        sim.start_eviction(self.jobs[action.job_id], action.side, release_bytes=action.release_bytes or None)
         return True
 
 

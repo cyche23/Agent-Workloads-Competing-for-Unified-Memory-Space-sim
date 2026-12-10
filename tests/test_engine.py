@@ -482,7 +482,7 @@ class SimulatorTests(unittest.TestCase):
                 self.assertEqual(predicted[4, "kv"].submitted_at, 0)
                 self.assertEqual([predicted[i, "tool"].state for i in (5, 6)], ["blocked", "blocked"])
                 ordered = sim._belady_order(candidates)
-                self.assertEqual([(job.id, side) for job, side in ordered], expected)
+                self.assertEqual([(slice_.job.id, slice_.side) for slice_ in ordered], expected)
                 self.assertTrue(sim.try_admit(head))
                 reclaim, = self.events("reclaim_start")
                 self.assertEqual([(victim["job_id"], victim["side"]) for victim in reclaim["victims"]],
@@ -519,7 +519,7 @@ class SimulatorTests(unittest.TestCase):
                 candidates = sim.eviction_candidates(sim.waiting["global"][0])
                 self.assertEqual([result.state for result in sim._forecast_submissions({(1, "tool"), (2, "tool")}).values()],
                                  ["blocked", "blocked"])
-                self.assertEqual([job.id for job, _ in sim._belady_order(candidates)], expected)
+                self.assertEqual([slice_.job.id for slice_ in sim._belady_order(candidates)], expected)
 
     def test_belady_forecast_does_not_unblock_after_natural_release(self):
         warm = Trace("warm_tool", (window(2, 0, 1), Round(4, 0, 2), window(8, 0, 1, 4)), 2, 2)

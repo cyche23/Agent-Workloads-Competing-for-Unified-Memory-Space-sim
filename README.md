@@ -120,19 +120,23 @@ python -m sim run --config experiment_config.py --workload workloads/balanced.py
 | --- | --- |
 | `fixed` | 扫描 `inference_splits` 配置的固定分区比例。每个并发度在各 seed 上汇总后，依次按完成数、goodput 择优，同分取较小的推理份额。 |
 | `shared` | 使用同预算共享池，统一 FIFO 启动、并行全局回收、驻留命中直通和全局 LRU。 |
-| `belady_oracle` | 沿用 `shared` 的准入和回收机制，按两侧对象的下一次内存申请选择驱逐顺序；返回时间因另一侧准入阻塞而未知的对象最后按 LRU 回收。 |
-| `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策。工具和 KV 恢复由实际请求触发。 |
+| `belady_oracle` | 沿用 `shared` 的准入和回收机制，将无用 KV 尾部归入 `never`，其余部分按下一次内存申请选择驱逐顺序；返回时间因另一侧准入阻塞而未知的对象最后按 LRU 回收。 |
+| `oracle_offline_no_prefetch` | 用完整未来轨迹搜索程序与轮次准入、等待和驱逐决策，支持无用 KV 尾部的部分回收。工具和 KV 恢复由实际请求触发。 |
 | `relaxed` | 放开动态 DRAM 容量限制，用于诊断容量的影响。结果见 `runs.csv` 和 `agents.csv`。 |
 
 Belady 把每个 Agent 的 KV 和工具环境作为两个驻留对象。遇到可满足但需要在多个候选对象中选择的回收时，从当前事件、队列、GPU 和磁盘状态复制一份保留真实容量的预测副本，不使用 `relaxed`，也不启动新的驱逐。预测继续推进已准入工作，并允许按原有 FIFO 和驻留命中规则无需驱逐即可满足的申请准入。“返回”指下一次申请提交，而非准入或执行完成。
 
 每个对象的预测结果分为 `known`（提交时间和顺序已知）、`never`（根据剩余轨迹确定不再申请）和 `blocked`（未来申请依赖另一侧解除准入阻塞）。处理完同一时刻的事件和可直接准入的申请后，仍因容量不足、FIFO 等待或驱逐未完成而阻塞的请求停留在准入边界；对应对象本次记为 `blocked`，不等待之后自然释放内存再补算。已经提交且仍在排队的对象自身属于 `known`，但只有满足驻留命中条件且新增用量能放入未预留空间时，才能跳过 FIFO。
 
+每轮推理完成后，以下一轮的有效复用前缀 `int(prefix_tokens * prefix_fraction)` 为边界，将驻留 KV 划分为有效前缀与 never-used 尾部。末轮完成后，等待工具执行期间的整份 KV 都属于 never-used。标记不会提前释放内存，尾部在驱逐完成、下一轮推理准备或任务清理时才实际释放；正在推理的 KV 和预留空间不属于 never-used。此规则适用于所有 workload，包括 `swe_masking`。
+
+Belady 将无用尾部与其他 `never` 对象合并排序，组内统一按 LRU，不额外优先 KV 尾部；有效前缀独立沿用原有的未来申请预测。若 100 token 的 KV 只有前 60 token 会复用，选中其尾部时最多只能以 `never` 优先级回收 40 token，剩余缺口须继续按候选排序选择。一个对象的尾部与前缀均被选中时合并为一次物理驱逐，只收取一次 `kv_evict_s`。fixed/shared 的驱逐决策不读取此分类，仍按原有整对象 LRU 和按缺口部分释放规则运行；relaxed 不新增驱逐。
+
 驱逐依次选择 `never`、预测中提交最晚的 `known`、已经提交但仍在排队的 `known`，最后才在 `blocked` 中按 LRU 选择。同纳秒申请按提交顺序倒序，`never` 组内也按 LRU。每次回收仅生成一次排序，选够空间即停止。KV 从尾部按缺口释放完整 token，工具环境整份释放，实际准入等待内存物理释放。预测不包含本次所选驱逐产生的后续影响，驱逐收益以实际配对回放衡量。
 
 `belady_comparisons.csv` 按同一 workload 和 seed 对比 Belady 与共享池 LRU。双方全量完成时，累计端到端时延差为 `shared − belady_oracle`，正值表示 Belady 更快。如果任一方未完成全部任务，则记录完成数和失败原因，时延差留空。
 
-搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。请求触发的回收使用相同的按缺口规则，主动驱逐释放选中的整份空闲 KV 或工具环境。`oracle.rollouts` 默认为每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
+搜索从所有程序都可按到达时间进入共享请求队列的调度开始，再搜索不同的程序槽位和准入次序。搜索用当前工作集、剩余窗口、下次复用和恢复成本给候选排序，再以完整事件回放优先选择完成数最多、全量完成时累计时延最低的方案。全轨迹 Oracle 保留原有回收候选，并增加跨对象组合无用尾部的候选；恢复成本只计算实际丢失的有效前缀，释放无用尾部的恢复成本为零，但仍收取驱逐耗时。主动驱逐既可释放整份空闲对象，也可只释放 KV 无用尾部。尾部候选不强制优先执行，最终由完整回放选择。调度动作的 `victim_release_bytes` 与 `victims` 一一对应；主动驱逐的 `release_bytes` 为 0 时沿用整对象驱逐，否则使用明确释放量。搜索与回放使用相同释放量。`oracle.rollouts` 默认为每个 workload 最多 512 次完整回放，`execution.workers` 控制并行 workload 数。
 
 累计端到端时延从原始到达开始计时，包含程序槽位排队。设基线实测为 `B`，获选调度实测为 `U`，可证下界为 `L`。已实现的优化是 `B−U`，理论上最多可节省 `B−L`，获选调度距离最优至多为 `U−L`。默认的解析下界使用任务的必做依赖链及单 GPU 必做工作量。可选的 CP-SAT 下界另外保留每轮推理与工具的 DRAM 峰值和依赖关系，向下取整时间并放宽恢复和批次冲突。求解超时继续使用已证明的下界。`oracle.solve_s` 默认为每个 workload 20 秒。 [CP-SAT 文档](https://developers.google.com/optimization/cp/cp_solver)
 
@@ -153,6 +157,8 @@ Belady 把每个 Agent 的 KV 和工具环境作为两个驻留对象。遇到�
 | `report.md` | 全轨迹 oracle 验收和共享池 Belady 对照 |
 
 Goodput 的分母为首个到达到最后一个任务终态之间的时间。部分失败时结合完成数和成对完成样本一起解读。结果是当前假设下的仿真证据。真实设备的内存占用、批吞吐和恢复开销仍需独立校准。
+
+事件快照中的 `kv_never_used_bytes` 记录仍然物理驻留的无用 KV，`kv_reuse_classified` 事件记录来源轮次、有效前缀和无用尾部。驱逐开始与完成分别记录 `never_used_bytes_to_free` 和 `never_used_released_bytes`。所有策略均输出这些观测值，但只有两种 Oracle 在决策时使用该分类。`runs.csv` 包含 `peak_kv_never_used_bytes`、`kv_never_used_byte_ns`（包含驱逐等待时间的字节·纳秒积分）和 `kv_never_used_evicted_bytes`；`agents.csv` 包含任务级 `kv_never_used_evicted_bytes`。回收量仅统计驱逐实际释放的部分，不包含正常轮次切换丢弃或终止清理；现有内存图保持不变。
 
 `results/v1` 的历史共享池采用两侧分别排队、同侧回收。`results/v2` 对应统一 FIFO、驻留命中准入和全局 LRU。
 
@@ -225,7 +231,7 @@ python -m sim plot-latency --run "$sim_run_dir" --out "${sim_run_dir}-latency"
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"
 conda activate aws-py310
-python -m sim run --config experiment_config.py --workload workloads/swe_three_traces.py --out "$sim_run_dir" --quick
+python -m sim run --config experiment_config.py --workload workloads/swe_masking.py --out "$sim_run_dir" --quick
 python -m sim plot-memory \
   --run "$sim_run_dir" \
   --case burst/n8/seed0/fixed90 \

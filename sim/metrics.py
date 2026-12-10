@@ -16,7 +16,7 @@ JOB_COUNTS = (
     "rounds_executed", "tool_calls_executed", "prefill_tokens", "decode_tokens",
     "reused_prompt_tokens", "reprefill_tokens", "kv_evictions", "tool_evictions", "tool_restores",
     "kv_partition_blocked_requests", "tool_partition_blocked_requests", "resident_bypass_admits",
-    "oracle_bypass_admits",
+    "oracle_bypass_admits", "kv_never_used_evicted_bytes",
 )
 FIFO_TIMERS = ("fifo_tail_wait_ns", "fifo_head_wait_ns")
 RUN_TIMERS = (
@@ -100,6 +100,7 @@ def measure_run(context: dict, result: RunResult) -> tuple[dict, list[dict]]:
         **{field.removesuffix("_ns") + "_s": seconds(result.counters.get(field, 0)) for field in RUN_TIMERS},
         **{field: result.counters.get(field, 0) for field in RUN_COUNTS},
         **result.peaks,
+        "kv_never_used_byte_ns": result.counters.get("kv_never_used_byte_ns", 0),
         "total_e2e_ns": total_flow_ns(result),
     }
     budget_time = context["dynamic_budget_bytes"] * result.drained_at_ns
