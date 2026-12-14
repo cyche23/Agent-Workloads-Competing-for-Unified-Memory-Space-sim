@@ -1,5 +1,5 @@
 {
-  "calibration_id": "orin-agx-maxn-qwen3-1.7b-bf16/campaign_003/bottleneck-functions-v1",
+  "calibration_id": "orin-agx-maxn-qwen3-1.7b-bf16/campaign_003-prefill+layer_major_002-decode/bottleneck-functions-v2",
   "calibration_accepted": false,
   "reference_model": {
     "weight_bytes": 3400000000,
@@ -16,19 +16,9 @@
   "final_s_per_request": 2.243104244760797e-05,
   "decode_bands": [
     {
-      "weight_bytes_per_s": 81046274071.56488,
+      "weight_bytes_per_s": 84159943480.7783,
       "kv_bytes_per_s": 104570664783.37166,
-      "kv_knee_bytes": 1644167168
-    },
-    {
-      "weight_bytes_per_s": 76704555362.46568,
-      "kv_bytes_per_s": 56614005222.84191,
-      "kv_knee_bytes": 2524971008
-    },
-    {
-      "weight_bytes_per_s": 75789291790.1037,
-      "kv_bytes_per_s": 33559243234.7706,
-      "kv_knee_bytes": 2290089984
+      "kv_knee_bytes": 0
     }
   ],
   "model": null,

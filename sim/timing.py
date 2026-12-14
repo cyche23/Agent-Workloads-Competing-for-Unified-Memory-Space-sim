@@ -53,7 +53,7 @@ class ResourceTiming:
     prefix_first_s_per_token: float
     prefix_extra_s_per_token: float
     final_s_per_request: float
-    decode_bands: tuple[DecodeBand, DecodeBand, DecodeBand]
+    decode_bands: tuple[DecodeBand, ...]
     model: ModelGeometry | None = None
     compute_scale: float = 1.0
     bandwidth_scale: float = 1.0
@@ -89,8 +89,8 @@ class ResourceTiming:
             self.prefix_extra_s_per_token, self.final_s_per_request,
         )):
             raise ValueError("prefill timing coefficients must be finite and nonnegative")
-        if len(self.decode_bands) != 3 or any(not isinstance(band, DecodeBand) for band in self.decode_bands):
-            raise ValueError("resource timing requires decode bands for batch 1–2, 3–5 and 6+")
+        if len(self.decode_bands) not in (1, 3) or any(not isinstance(band, DecodeBand) for band in self.decode_bands):
+            raise ValueError("resource timing requires one shared decode band or three legacy batch bands")
         for band in self.decode_bands:
             band.validate()
 
@@ -201,6 +201,8 @@ class Timing:
             yield ((prefix + offset, min(chunk, tokens - offset)),)
 
     def decode_band(self, batch: int) -> tuple[int, int, int]:
+        if len(self.decode_coefficients) == 1:
+            return self.decode_coefficients[0]
         return self.decode_coefficients[(batch >= 3) + (batch >= 6)]
 
     def decode_span_ns(self, batch: int, context: int, steps: int = 1) -> int:

@@ -19,7 +19,7 @@ def resource_timing(*, dense_s_per_token=0.1, weight_s=1.0):
         prefill_overhead_s=0, dense_flops_per_s=2 / dense_s_per_token,
         causal_s_per_flop=0, prefix_first_s_per_token=0,
         prefix_extra_s_per_token=0, final_s_per_request=0,
-        decode_bands=(band, band, band),
+        decode_bands=(band,),
     )
 
 

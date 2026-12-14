@@ -54,20 +54,49 @@ class ResourceTimingTests(unittest.TestCase):
         self.assertTrue(faster_compute.prefill_extrapolated(((1024, 64),)))
 
     def test_decode_grouping_and_extrapolation_match_individual_steps(self):
+        batch, steps = 3, 125
+        resource = REFERENCE.resource_timing
+        for knee in (0, 22016):
+            with self.subTest(knee=knee):
+                band = replace(resource.decode_bands[0], kv_knee_bytes=knee * REFERENCE.kv_bytes_per_token)
+                timing = Timing(replace(REFERENCE, resource_timing=replace(resource, decode_bands=(band,))))
+                start = max(batch, knee - 35)
+                cumulative = [0]
+                for i in range(steps):
+                    cumulative.append(cumulative[-1] + timing.decode_span_ns(batch, start + i * batch))
+                for i, elapsed in enumerate(cumulative[1:], 1):
+                    self.assertEqual(timing.decode_span_ns(batch, start, i), elapsed)
+                    self.assertEqual(timing.decode_steps_before(batch, start, steps, elapsed), i)
+                    self.assertEqual(timing.decode_steps_before(batch, start, steps, elapsed - 1), max(1, i - 1))
         timing = Timing(REFERENCE)
-        batch, start, steps = 3, 21980, 125
-        cumulative = [0]
-        for i in range(steps):
-            cumulative.append(cumulative[-1] + timing.decode_span_ns(batch, start + i * batch))
-        for i, elapsed in enumerate(cumulative[1:], 1):
-            self.assertEqual(timing.decode_span_ns(batch, start, i), elapsed)
-            self.assertEqual(timing.decode_steps_before(batch, start, steps, elapsed), i)
-            self.assertEqual(timing.decode_steps_before(batch, start, steps, elapsed - 1), max(1, i - 1))
         contexts = (40959, 40960)
         total = timing.decode_span_ns(2, sum(contexts), 4)
         self.assertEqual(timing.decode_extrapolated(contexts, 4, total),
                          (3, total - timing.decode_span_ns(2, sum(contexts))))
-        self.assertGreater(5 / timing.decode_span_ns(5, 5 * 8192), 6 / timing.decode_span_ns(6, 6 * 8192))
+
+    def test_unified_decode_without_batch_cliffs(self):
+        timing = Timing(REFERENCE)
+        self.assertEqual(len(REFERENCE.resource_timing.decode_bands), 1)
+        for context in (24576, 49152, 105472):
+            durations = [timing.decode_span_ns(batch, context) for batch in range(1, 9)]
+            self.assertEqual(len(set(durations)), 1)
+        for per_request in (8192, 32000, 40960):
+            throughput = [batch / timing.decode_span_ns(batch, batch * per_request)
+                          for batch in range(1, 9)]
+            self.assertTrue(all(b > a for a, b in zip(throughput, throughput[1:])))
+
+    def test_decode_band_validation_and_legacy_configuration(self):
+        resource = resource_timing()
+        band = resource.decode_bands[0]
+        for count in (0, 2, 4):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "one shared decode band"):
+                replace(resource, decode_bands=(band,) * count).validate()
+        legacy = replace(resource, decode_bands=(band, replace(band, weight_bytes_per_s=5),
+                                                replace(band, weight_bytes_per_s=2)))
+        legacy.validate()
+        timing = Timing(replay_profile(resource_timing=legacy))
+        self.assertEqual([timing.decode_span_ns(batch, 100) for batch in (1, 2, 3, 5, 6, 8)],
+                         [ticks(s) for s in (1, 1, 2, 2, 5, 5)])
 
     def test_resource_timing_is_required(self):
         with self.assertRaisesRegex(ValueError, "resource_timing must be a ResourceTiming"):

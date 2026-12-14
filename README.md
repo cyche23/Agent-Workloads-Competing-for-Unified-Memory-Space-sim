@@ -40,7 +40,13 @@ CLI 与 Python API 使用同一套默认值和校验。仍支持 `CONFIG = Exper
 
 Prefill 按 FIFO 分配全批 `prefill_chunk_tokens`（默认 2048）个 token 的预算，重算与新增 prompt 共同消耗该预算。丢失前缀的请求与普通 prefill 共用队列；同请求可以在一个 chunk 内先重算，再接续新增 prompt。每批优先选 prefill，再用 decode 请求补齐 `max_batch` 的剩余名额。未完成请求返回各自队尾，新到达请求在下个批次边界参与调度；prefill 持续满批时 decode 等待。
 
-含 prefill 的批次仅按 prefill 成员估计耗时，计入权重读取、稠密计算、因果 attention、缓存前缀 tile 和完成首 token 的请求数。混批中的每个 decode 请求同步推进一个 token，不增加该批耗时，也不消耗 prefill token 预算。这是明确采用的混批近似，不代表实机混批已标定。请求全部重算和新增 prompt 完成后，最后一块 prefill 产出一次首 token；后续 decode 每步产出每请求一个 token。纯 decode 批次继续按三个 batch 区间估计权重读取时间和 KV 带宽，使用本步的实际上下文总量，并保留多步合并优化。
+含 prefill 的批次仅按 prefill 成员估计耗时，计入权重读取、稠密计算、因果 attention、缓存前缀 tile 和完成首 token 的请求数。混批中的每个 decode 请求同步推进一个 token，不增加该批耗时，也不消耗 prefill token 预算。这是明确采用的混批近似，不代表实机混批已标定。请求全部重算和新增 prompt 完成后，最后一块 prefill 产出一次首 token；后续 decode 每步产出每请求一个 token。默认纯 decode 使用 layer-major KV 布局的一组统一参数，按本步所有成员的实际上下文总量计时，并保留多步合并优化。相同总上下文的单步耗时不再因 batch 跨过 3 或 6 而跳变；多步时仍按每步新增 `batch` 个 KV token 增长。`decode_bands` 支持单项统一配置，也保留旧三项配置（batch 1–2、3–5、6+）的读取与计算。
+
+Decode 参数来自 `../experiment-jetson/20261214_jetson_decode_kv_breakdown/results/layer_major_002/`，布局设置为 `KVCACHED_CONTIGUOUS_LAYOUT=false`；归因与墙钟对照见同实验的 `results/layout_analysis_001/summary.md` 和 `wall_without_capture_steps.csv`。原实验的六个标定端点覆盖 batch 2、3、6 各两个上下文形状。每个端点沿用原分析的稳态步位置 16–79，排除采集窗口与首个恢复步（32–38），保留 57 步；`mean_batch_context_tokens` 从对应原始 `waves.jsonl` 的成员上下文求和后取均值。
+
+对六个端点等权拟合 `step_s = intercept + slope × mean_batch_context_tokens`，得到 `intercept = 0.04039926667460919 s`、`slope = 3.7964457795908213e-7 s/token`。设置 `kv_knee_bytes=0`（这些端点不足以独立识别额外拐点），以模型权重字节数除以截距得到 `weight_bytes_per_s=84159943480.7783`，以 KV 字节/token 除以斜率得到 `kv_bytes_per_s=302093080366.2393`。这是整批整步墙钟的有效增量参数，不是物理 DRAM 峰值或每请求带宽，也不是 profiler 中 attention kernel 的独立带宽。
+
+计入整数取整后，六个拟合端点的最大相对误差约 2.2%；这些端点不是独立留出集，`calibration_accepted` 继续为 `false`。新的 calibration ID 区分旧 token-major 分档结果；prefill 的拟合系数沿用 `campaign_003`。
 
 ```python
 from experiment_config import CONFIG
@@ -54,7 +60,7 @@ approximate = timing.prefill_from_totals(batch=2, new_tokens=192, total_context=
 
 Prefill 成员用 `(缓存前缀, 新增 token)` 表示。只知道聚合量时，`prefill_from_totals` 将总量均匀分配给成员并标记形状近似。Decode 的 `context` 包括本步新写入的位置，`steps` 可选，默认 1。吞吐可用批次处理的 token 数除以耗时换算。
 
-2048-token 实机留出回放中，decode 累计时长偏差满足 10% 门槛，prefill 累计时长低估约 12%。默认运行仍使用函数模型。`config.json` 保存生效参数，`status.json` 和 `report.md` 标记计时标定状态，`runs.csv` 提供各阶段外推批次数和 GPU 时间占比。旧吞吐率时延模型已删除，旧配置需移除吞吐率字段并显式提供 `ResourceTiming`。
+原 token-major 三档模型的 2048-token 实机留出回放中，decode 累计时长偏差满足 10% 门槛，prefill 累计时长低估约 12%；该留出结论不适用于新的 layer-major decode 参数。默认运行仍使用函数模型。`config.json` 保存生效参数，`status.json` 和 `report.md` 标记计时标定状态，`runs.csv` 提供各阶段外推批次数和 GPU 时间占比。旧吞吐率时延模型已删除，旧配置需移除吞吐率字段并显式提供 `ResourceTiming`。
 
 重算执行时间统一计入任务的 `prefill_s` 和运行的 `prefill_gpu_s`，`reprefill_tokens` 仍单独记录重算量。混批 GPU 时间全部计入 `prefill_gpu_s`，`decode_gpu_s` 仅统计纯 decode 批次，二者之和为 GPU 服务时间。删除独立的 `reprefill_s`、`reprefill_gpu_s`、重算外推时间及 `gpu_wait_during_reprefill_s`；外推指标只保留 prefill/decode 两类。`mixed_batches` 统计混合批次；`decode_batches` 包含混批中的单步推进；最大 prefill/decode batch 分别统计该类型成员数。
 
