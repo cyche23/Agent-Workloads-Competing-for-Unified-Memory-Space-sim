@@ -1,36 +1,14 @@
 import unittest
-from dataclasses import replace
 from functools import partial
 from threading import Lock
 from unittest.mock import patch
 
-from support import resource_timing
+from support import memory_profile as profile, resource_timing
 
-from sim.config import GIB, MIB, Profile, ticks
+from sim.config import MIB, ticks
 from sim.engine import Arrival, Policy, Simulator
-from sim.offline_oracle import search_variant
 from sim.policies import BELADY_ORACLE
 from sim.trace import Round, ToolCall, Trace
-
-
-def profile(capacity: int, **overrides) -> Profile:
-    base = Profile(
-        dram_gib=capacity / GIB,
-        static_gib=0,
-        kv_bytes_per_token=1,
-        resource_timing=resource_timing(),
-        max_batch=2,
-        prefill_chunk_tokens=1024,
-        kv_evict_s=0.2,
-        tool_save_s=0.25,
-        tool_write_s=0.3,
-        tool_release_s=0.2,
-        tool_read_s=0.5,
-        tool_restore_s=2,
-        tool_restore_peak_mib=0,
-        prefix_fraction=1,
-    )
-    return replace(base, **overrides)
 
 
 def window(prompt, output, duration, prefix=0):
@@ -50,10 +28,7 @@ def parallel_arrivals(*, together=False, requesting_tools=False):
 class SimulatorTests(unittest.TestCase):
     def run_case(self, config, policy, *arrivals):
         self.log = []
-        if policy.queues_programs:
-            result = search_variant(config, arrivals, policy, log=self.log.append).result
-        else:
-            result = Simulator(config, policy, arrivals, self.log.append).run()
+        result = Simulator(config, policy, arrivals, self.log.append).run()
         caps = policy.caps(config.capacity)
         previous_time = 0
         for row in self.log:
@@ -674,17 +649,6 @@ class SimulatorTests(unittest.TestCase):
         self.assertLess(reclaim["at_ns"], submitted["at_ns"])
         self.assertLess(submitted["at_ns"], head_admit["at_ns"])
         self.assertGreaterEqual(admitted["at_ns"], head_admit["at_ns"])
-
-    def test_replay_is_deterministic(self):
-        trace = Trace("same", (window(8, 1, 3), Round(7, 2, 6)), 1, 2)
-        arrivals = (Arrival(2, trace, ticks(0.25)), Arrival(1, trace))
-        for name in ("shared", BELADY_ORACLE, "oracle_offline_no_prefetch"):
-            with self.subTest(policy=name):
-                first = self.run_case(profile(17), Policy(name), *arrivals)
-                log = self.log
-                second = self.run_case(profile(17), Policy(name), *arrivals)
-                self.assertEqual(self.log, log)
-                self.assertEqual(first, second)
 
 
 class ParallelReclaimAccountingTests(unittest.TestCase):

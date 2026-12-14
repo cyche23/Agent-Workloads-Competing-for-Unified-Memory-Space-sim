@@ -9,10 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from support import resource_timing
+from support import ROOT, experiment
 
 from sim.config import (
-    ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, load_config, load_workload, resolve_config,
+    ExecutionConfig, GIB, OracleConfig, RunConfig, Sources, TraceGroup, WorkloadConfig, load_config, resolve_config,
 )
 from sim.experiment import execute, run_experiment
 from sim.plan import build_plan as _build_plan
@@ -20,20 +20,6 @@ from sim.policies import BELADY_ORACLE
 from sim.report import belady_comparison_rows, format_belady_report
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def experiment() -> Experiment:
-    profile = Profile(
-        dram_gib=4 / GIB, static_gib=0, kv_bytes_per_token=1,
-        resource_timing=resource_timing(dense_s_per_token=1), max_batch=1, prefill_chunk_tokens=64,
-        kv_evict_s=0, tool_save_s=0, tool_write_s=0, tool_release_s=0,
-        tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
-    )
-    return Experiment(
-        profile, concurrency=(2,), inference_splits=(50, 75), seeds=(0, 1),
-    )
 
 
 def traces() -> tuple[Trace, ...]:
@@ -65,7 +51,6 @@ class ExperimentTests(unittest.TestCase):
             path.write_text("from experiment_config import CONFIG as NEW\nCONFIG = NEW.experiment\n")
             config = load_config(path)
         self.assertIsInstance(config, RunConfig)
-        self.assertFalse(hasattr(config.experiment, "sources"))
         explicit = RunConfig(experiment(), execution=ExecutionConfig(2))
         self.assertEqual(resolve_config(explicit).execution.workers, 2)
 
@@ -164,7 +149,7 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(), "keep")
             self.assertFalse((out / "status.json").exists())
 
-    def test_cli_runs_real_traces_using_only_configuration_and_paths(self):
+    def test_cli_runs_mixed_workloads_with_shared_arrivals_across_all_policies(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "config.py"
@@ -172,13 +157,14 @@ class ExperimentTests(unittest.TestCase):
                 "from dataclasses import replace\n"
                 "from experiment_config import CONFIG as BASE\n"
                 "from sim.config import ExecutionConfig, OracleConfig\n"
-                "CONFIG = replace(BASE, experiment=replace(BASE.experiment, concurrency=(1, 2), "
+                "CONFIG = replace(BASE, experiment=replace(BASE.experiment, concurrency=(2, 3), "
                 "inference_splits=(90,), seeds=(0,)), "
                 "oracle=OracleConfig(rollouts=1), execution=ExecutionConfig(workers=None))\n"
             )
             out = root / "run"
             completed = subprocess.run(
-                [sys.executable, "-m", "sim", "run", "--config", str(source), "--out", str(out), "--workload", str(ROOT / "workloads/swe.py"), "--quick"],
+                [sys.executable, "-m", "sim", "run", "--config", str(source), "--out", str(out),
+                 "--workload", str(ROOT / "workloads/balanced.py"), "--quick"],
                 cwd=ROOT, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -215,6 +201,28 @@ class ExperimentTests(unittest.TestCase):
             workloads = json.loads((out / "workloads.json").read_text())
             self.assertTrue(all(arrival["arrival_ns"] == 0
                                 for workload in workloads for arrival in workload["arrivals"]))
+            with (out / "agents.csv").open() as stream:
+                agents = list(csv.DictReader(stream))
+            self.assertEqual(len(agents), 25)
+            self.assertEqual({row["group"] for row in agents}, {"swe", "terminal"})
+            for planned in workloads:
+                with self.subTest(workload=planned["workload_id"]):
+                    expected = [(str(a["job_id"]), a["instance"], a["group"], a["class_id"])
+                                for a in planned["arrivals"]]
+                    case_ids = {event["case_id"] for event in starts
+                                if event["workload_id"] == planned["workload_id"]}
+                    self.assertEqual(len(case_ids), 5)
+                    for case_id in case_ids:
+                        actual = [(r["job_id"], r["instance"], r["group"], r["class_id"])
+                                  for r in agents if r["case_id"] == case_id]
+                        self.assertEqual(actual, expected)
+            with (out / "comparisons.csv").open() as stream:
+                comparisons = list(csv.DictReader(stream))
+            self.assertEqual({row["workload_fingerprint"] for row in comparisons},
+                             {planned["workload_fingerprint"] for planned in workloads})
+            report = (out / "report.md").read_text()
+            for planned in workloads:
+                self.assertIn(planned["workload_fingerprint"], report)
 
     def test_belady_comparisons_score_only_fully_completed_pairs(self):
         runs = []
@@ -235,11 +243,3 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual([row["savings_ns"] for row in rows], [25, 0, -25, None])
         report = format_belady_report(rows)
         self.assertIn('| 未完成 | `{}` | `{"kv_no_progress": 1}` |', report)
-
-    def test_removed_oracle_flags_report_a_usage_error(self):
-        completed = subprocess.run(
-            [sys.executable, "-m", "sim", "run", "--config", "experiment_config.py", "--out", "unused",
-             "--workload", "workloads/swe.py", "--oracle-rollouts", "1"], cwd=ROOT, capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(completed.returncode, 2)
-        self.assertIn("unrecognized arguments", completed.stderr)

@@ -6,24 +6,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from support import resource_timing
+from support import memory_profile as profile, resource_timing
 
-from sim.config import GIB, Profile, ticks
+from sim.config import ticks
 from sim.engine import Arrival, Simulator, _NextReturn
 from sim.metrics import measure_run
 from sim.offline_oracle import Controller, Recipe, Schedule, forecasts, rollout, search_variant, total_flow_ns
 from sim.policies import BELADY_ORACLE, OFFLINE_ORACLE, Policy
 from sim.results import write_csv
 from sim.trace import Round, Trace
-
-
-def profile(capacity=200, **overrides):
-    return Profile(**(dict(
-        dram_gib=capacity / GIB, static_gib=0, kv_bytes_per_token=1,
-        resource_timing=resource_timing(), max_batch=2, prefill_chunk_tokens=1024,
-        kv_evict_s=0.2, tool_save_s=0.25, tool_write_s=0.3, tool_release_s=0.2,
-        tool_read_s=0.5, tool_restore_s=2, tool_restore_peak_mib=0, prefix_fraction=1,
-    ) | overrides))
 
 
 def competing_tails(gap=60):

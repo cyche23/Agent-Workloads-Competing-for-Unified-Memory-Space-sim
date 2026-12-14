@@ -9,6 +9,8 @@
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+测试模块职责、精简映射和维护约定见 [tests/README.md](tests/README.md)。
+
 运行仿真
 ```bash
 sim_run_dir="results/sim-$(date +%Y%m%d-%H%M%S)"

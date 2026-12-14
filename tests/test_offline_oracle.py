@@ -6,9 +6,9 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from support import resource_timing
+from support import serial_profile as profile, resource_timing
 
-from sim.config import ExecutionConfig, Experiment, GIB, OracleConfig, Profile, RunConfig, Sources, TraceGroup, WorkloadConfig, ticks
+from sim.config import ExecutionConfig, Experiment, OracleConfig, RunConfig, Sources, TraceGroup, WorkloadConfig, ticks
 from sim.engine import Arrival, Policy, Simulator
 from sim.experiment import execute
 from sim.offline_experiment import acceptance, comparison_rows, prepare
@@ -18,16 +18,6 @@ from sim.plan import build_plan
 from sim.policies import BELADY_ORACLE, OFFLINE_ORACLE
 from sim.results import ResultWriter
 from sim.trace import Round, Trace
-
-
-def profile(capacity, **overrides):
-    values = dict(
-        dram_gib=capacity / GIB, static_gib=0, kv_bytes_per_token=1,
-        resource_timing=resource_timing(dense_s_per_token=1), max_batch=1, prefill_chunk_tokens=64,
-        kv_evict_s=0, tool_save_s=0, tool_write_s=0, tool_release_s=0,
-        tool_read_s=0, tool_restore_s=0, tool_restore_peak_mib=0, prefix_fraction=1,
-    )
-    return Profile(**(values | overrides))
 
 
 class OfflineOracleTests(unittest.TestCase):

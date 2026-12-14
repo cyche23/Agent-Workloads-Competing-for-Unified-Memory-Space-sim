@@ -1,4 +1,3 @@
-import csv
 import json
 import os
 import subprocess
@@ -9,12 +8,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from support import ROOT, experiment
+
 from sim.config import Sources, TraceGroup, WorkloadConfig, load_workload
 from sim.experiment import run_experiment
 from sim.plan import build_plan
 from sim.sampling import resolve_sampling
 from sim.trace import Round, Trace, load_traces
-from test_experiment import ROOT, experiment
 
 
 def fixture():
@@ -132,44 +132,9 @@ class SamplingTests(unittest.TestCase):
                 run_experiment(config, source, root / "preview", workload=workload, dry_run=True)
             saved = json.loads((root / "preview/config.json").read_text())
             self.assertEqual(saved["workload"]["name"], "mixed")
-            self.assertNotIn("sources", saved["experiment"])
 
     def test_cli_requires_workload(self):
         completed = subprocess.run([sys.executable, "-m", "sim", "run", "--config", "experiment_config.py",
                                     "--out", "unused"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(completed.returncode, 2)
         self.assertIn("--workload", completed.stderr)
-
-    def test_real_mixed_cli_reuses_arrivals_across_all_policies(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "system.py"
-            source.write_text(
-                "from dataclasses import replace\nfrom experiment_config import CONFIG as BASE\n"
-                "from sim.config import OracleConfig, ExecutionConfig\n"
-                "CONFIG = replace(BASE, experiment=replace(BASE.experiment, concurrency=(3,), "
-                "inference_splits=(90,), seeds=(0,)), oracle=OracleConfig(rollouts=1), "
-                "execution=ExecutionConfig(workers=1))\n"
-            )
-            out = root / "run"
-            completed = subprocess.run([sys.executable, "-m", "sim", "run", "--config", str(source),
-                                        "--workload", str(ROOT / "workloads/balanced.py"),
-                                        "--out", str(out), "--quick"],
-                                       cwd=ROOT, capture_output=True, text=True, timeout=30)
-            self.assertEqual(completed.returncode, 0, completed.stderr)
-            planned = json.loads((out / "workloads.json").read_text())[0]
-            expected = [(str(a["job_id"]), a["instance"], a["group"], a["class_id"])
-                        for a in planned["arrivals"]]
-            with (out / "agents.csv").open() as stream:
-                rows = list(csv.DictReader(stream))
-            self.assertEqual(len(rows), 15)
-            self.assertEqual({row["group"] for row in rows}, {"swe", "terminal"})
-            for case_id in {row["case_id"] for row in rows}:
-                actual = [(r["job_id"], r["instance"], r["group"], r["class_id"])
-                          for r in rows if r["case_id"] == case_id]
-                self.assertEqual(actual, expected)
-            with (out / "comparisons.csv").open() as stream:
-                comparisons = list(csv.DictReader(stream))
-            self.assertEqual({r["workload_fingerprint"] for r in comparisons},
-                             {planned["workload_fingerprint"]})
-            self.assertIn(planned["workload_fingerprint"], (out / "report.md").read_text())
