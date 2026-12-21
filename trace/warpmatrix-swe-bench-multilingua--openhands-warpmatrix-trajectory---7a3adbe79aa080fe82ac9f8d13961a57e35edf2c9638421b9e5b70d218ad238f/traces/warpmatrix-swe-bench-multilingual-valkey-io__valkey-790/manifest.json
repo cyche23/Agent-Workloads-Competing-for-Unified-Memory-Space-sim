@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-valkey-io__valkey-790",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/valkey-io__valkey-790",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/valkey-io__valkey-790/trajectory.json": "691e6a73e6e9abc6d766a5003399c608be4e0b35badd469f7fc8c539f22f7ca6",
+    "profiles/swe-bench-multilingual/valkey-io__valkey-790/sglang-replay/tools-only/tools.json": "db36efc905e8708f9bab524ba0e2768bba5e7524df3b901a74c557c91c6f38fe",
+    "profiles/swe-bench-multilingual/valkey-io__valkey-790/sglang-replay/tools-only/memory.csv": "eba500e28422acdd8990d45ad05037216f0493c31ce1a3edf9b62ed5191f63bb",
+    "profiles/swe-bench-multilingual/valkey-io__valkey-790/result.json": "c1d04465775f174d45d97f5c8ecb461195edd7a8ca26f15a32269f46c0f2727f"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/valkey-io__valkey-790/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

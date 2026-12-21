@@ -1,0 +1,10 @@
+{"request_id":"action-1","call_id":"browser-1","name":"browser_goto","start_ns":1002772312,"end_ns":6576470208}
+{"request_id":"action-2","call_id":"browser-2","name":"browser_click","start_ns":8148241441,"end_ns":8712216667}
+{"request_id":"action-3","call_id":"browser-3","name":"browser_type","start_ns":10450759112,"end_ns":60758906139}
+{"request_id":"action-4","call_id":"browser-4","name":"browser_click","start_ns":62695024199,"end_ns":69583463091}
+{"request_id":"action-5","call_id":"browser-5","name":"browser_goto","start_ns":71193213128,"end_ns":79774257526}
+{"request_id":"action-6","call_id":"browser-6","name":"browser_goto","start_ns":81071731576,"end_ns":90616439795}
+{"request_id":"action-7","call_id":"browser-7","name":"browser_goto","start_ns":91810502309,"end_ns":97317606137}
+{"request_id":"action-8","call_id":"browser-8","name":"browser_click","start_ns":98542234225,"end_ns":99010402957}
+{"request_id":"action-9","call_id":"browser-9","name":"browser_type","start_ns":100432566331,"end_ns":139862078752}
+{"request_id":"action-10","call_id":"browser-10","name":"browser_click","start_ns":141018269830,"end_ns":146138107774}

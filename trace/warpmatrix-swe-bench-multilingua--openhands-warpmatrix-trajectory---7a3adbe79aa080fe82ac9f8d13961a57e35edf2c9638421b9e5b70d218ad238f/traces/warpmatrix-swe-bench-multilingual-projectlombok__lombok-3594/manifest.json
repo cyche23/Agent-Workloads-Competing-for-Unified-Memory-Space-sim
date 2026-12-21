@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-projectlombok__lombok-3594",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "historical_error",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/projectlombok__lombok-3594",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/projectlombok__lombok-3594/trajectory.json": "68d8b4f2076a0201a219e8c7fc2c6623d0e43efee8f2afa8931f597b2ea3d378",
+    "profiles/swe-bench-multilingual/projectlombok__lombok-3594/sglang-replay/tools-only/tools.json": "dc912b0540e84918f8b0f3dced2b1cafcefbfe17c50001bf264bd8aa8a705100",
+    "profiles/swe-bench-multilingual/projectlombok__lombok-3594/sglang-replay/tools-only/memory.csv": "0e9c3156d4cb03b7a8a579527b51af6c2d5df8f43b1926ca1d3a6a2fec91b352",
+    "profiles/swe-bench-multilingual/projectlombok__lombok-3594/result.json": "782560c692c3e9aeef6b873b3b79581b3312487e4f2b76693047ca338a3b4147"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/projectlombok__lombok-3594/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

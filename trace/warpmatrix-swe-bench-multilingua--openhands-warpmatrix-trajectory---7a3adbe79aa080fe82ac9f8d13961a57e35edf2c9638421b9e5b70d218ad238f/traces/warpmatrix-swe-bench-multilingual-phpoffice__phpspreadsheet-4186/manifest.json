@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-phpoffice__phpspreadsheet-4186",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/phpoffice__phpspreadsheet-4186",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/phpoffice__phpspreadsheet-4186/trajectory.json": "9553827853c61d88d4a14ede6479c59792adf458638c5a30c9472203b1591235",
+    "profiles/swe-bench-multilingual/phpoffice__phpspreadsheet-4186/sglang-replay/tools-only/tools.json": "81154903ff9e6eb4a6449c2a9a9562fd022f275dcfc88c26bf672f72f94c138d",
+    "profiles/swe-bench-multilingual/phpoffice__phpspreadsheet-4186/sglang-replay/tools-only/memory.csv": "2562356168f45a85471ee05d3f89bb386fb8bf61e55efc94977811fd089541aa",
+    "profiles/swe-bench-multilingual/phpoffice__phpspreadsheet-4186/result.json": "b44df39e1a2f88df6cb4beaa1da66bdefcc6b22c039e382c335a64211be49e7e"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/phpoffice__phpspreadsheet-4186/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

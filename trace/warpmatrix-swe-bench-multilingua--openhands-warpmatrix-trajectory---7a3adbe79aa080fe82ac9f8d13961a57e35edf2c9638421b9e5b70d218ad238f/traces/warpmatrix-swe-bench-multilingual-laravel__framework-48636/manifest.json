@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-laravel__framework-48636",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/laravel__framework-48636",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/laravel__framework-48636/trajectory.json": "cc9a8e1f58d6b6d432f53ac7762a03e200217811626c69881914553b9845e672",
+    "profiles/swe-bench-multilingual/laravel__framework-48636/sglang-replay/tools-only/tools.json": "e97d49d436358b68d1b49b1c9117a11a9e49b6b1521c4f714bc01f20eaac2dcb",
+    "profiles/swe-bench-multilingual/laravel__framework-48636/sglang-replay/tools-only/memory.csv": "fd03b7d0a6156623ae0ad7781ca84f3867f599d2ebfe844e5ac88ad1239a11bf",
+    "profiles/swe-bench-multilingual/laravel__framework-48636/result.json": "b1bf7b854bce0744d24475fa35879c3742d818f5cf2fdf89d208fb9048d1ca4d"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/laravel__framework-48636/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

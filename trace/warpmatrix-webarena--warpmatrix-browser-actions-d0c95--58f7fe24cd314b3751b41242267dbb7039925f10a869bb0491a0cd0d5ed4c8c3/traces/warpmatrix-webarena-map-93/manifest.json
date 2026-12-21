@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-webarena-map-93",
+  "tool_environment_id": "warpmatrix-webarena",
+  "agent_harness_id": "warpmatrix-browser-actions-d0c9590",
+  "framework": "Warpmatrix browser",
+  "environment": "webarena",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/webarena/map-93",
+  "legacy_source_sha256": {
+    "trace/webarena/map-93/trajectory.json": "2d9c889627a44ffda20c0ac682f10f9bb7615b68b4728472be4c6b0947f200a2",
+    "profiles/webarena/map-93/sglang-replay/tools-only/tools.json": "b5e471396809a83b76c6bbc443867d91ef6a5d2d363ec07895dc520908238e10",
+    "profiles/webarena/map-93/sglang-replay/tools-only/memory.csv": "219745c5b8e1e9051aefc5310168030ee8ffb91e35cdaaf4edd3ee6a1a240af2",
+    "profiles/webarena/map-93/result.json": "c53d31fc34922d0d04a16cbd20067d5b0ecdc7ca4b32ab6f3d3b7b7995c97f16",
+    "profiles/webarena/map-93/inference.json": "c6c52f5a667611df0e84acc3e2cdd0ea30fe116ce9f1fe0fab354b855b13e54e"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/webarena/map-93/sglang-replay/tools-only/memory.csv"
+  }
+}

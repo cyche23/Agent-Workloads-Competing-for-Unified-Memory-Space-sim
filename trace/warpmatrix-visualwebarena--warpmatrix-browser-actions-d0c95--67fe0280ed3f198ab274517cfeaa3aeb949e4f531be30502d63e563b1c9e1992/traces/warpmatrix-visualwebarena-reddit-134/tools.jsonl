@@ -1,0 +1,2 @@
+{"request_id":"action-1","call_id":"browser-1","name":"browser_goto","start_ns":2234544860,"end_ns":4878384567}
+{"request_id":"action-2","call_id":"browser-2","name":"browser_scroll","start_ns":5654625042,"end_ns":6533702262}

@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-axios__axios-5316",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "historical_error",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/axios__axios-5316",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/axios__axios-5316/trajectory.json": "8bd61bc4918c2109fc9d4438d77c9f5378cc658d50b1045c4f2617b1d3adfaac",
+    "profiles/swe-bench-multilingual/axios__axios-5316/sglang-replay/tools-only/tools.json": "1c1bb6aef1aa19834b2ff9d1442bf3898fae6d483c961ea347531dd5e1739cd4",
+    "profiles/swe-bench-multilingual/axios__axios-5316/sglang-replay/tools-only/memory.csv": "f4216a24382e65aa42ef40a73a54d546ca2d1e2c083e9ddcbeb5866c6a00f51f",
+    "profiles/swe-bench-multilingual/axios__axios-5316/result.json": "baed19b9de98516c5fd0c7be615867499f39ad30556b4b1eb139be019a6553fe"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/axios__axios-5316/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

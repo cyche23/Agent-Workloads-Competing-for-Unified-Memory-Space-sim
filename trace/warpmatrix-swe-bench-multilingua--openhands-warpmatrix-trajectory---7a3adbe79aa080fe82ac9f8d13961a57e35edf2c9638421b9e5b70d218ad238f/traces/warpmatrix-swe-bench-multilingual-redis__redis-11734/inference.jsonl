@@ -1,0 +1,17 @@
+{"request_id":"step-3","turn":1,"prompt_tokens":3440,"output_tokens":53,"prefix_tokens":0}
+{"request_id":"step-4","turn":2,"prompt_tokens":3691,"output_tokens":52,"prefix_tokens":3440}
+{"request_id":"step-5","turn":3,"prompt_tokens":5015,"output_tokens":60,"prefix_tokens":3691}
+{"request_id":"step-6","turn":4,"prompt_tokens":6001,"output_tokens":64,"prefix_tokens":5015}
+{"request_id":"step-7","turn":5,"prompt_tokens":16402,"output_tokens":53,"prefix_tokens":6001}
+{"request_id":"step-8","turn":6,"prompt_tokens":17706,"output_tokens":683,"prefix_tokens":16402}
+{"request_id":"step-9","turn":7,"prompt_tokens":19019,"output_tokens":231,"prefix_tokens":17706}
+{"request_id":"step-10","turn":8,"prompt_tokens":19476,"output_tokens":75,"prefix_tokens":19019}
+{"request_id":"step-11","turn":9,"prompt_tokens":20814,"output_tokens":54,"prefix_tokens":19476}
+{"request_id":"step-12","turn":10,"prompt_tokens":21133,"output_tokens":220,"prefix_tokens":20814}
+{"request_id":"step-13","turn":11,"prompt_tokens":21708,"output_tokens":81,"prefix_tokens":21133}
+{"request_id":"step-14","turn":12,"prompt_tokens":21804,"output_tokens":56,"prefix_tokens":21708}
+{"request_id":"step-15","turn":13,"prompt_tokens":21867,"output_tokens":44,"prefix_tokens":21804}
+{"request_id":"step-16","turn":14,"prompt_tokens":21976,"output_tokens":237,"prefix_tokens":21867}
+{"request_id":"step-17","turn":15,"prompt_tokens":22409,"output_tokens":62,"prefix_tokens":21976}
+{"request_id":"step-18","turn":16,"prompt_tokens":22865,"output_tokens":38,"prefix_tokens":22409}
+{"request_id":"step-19","turn":17,"prompt_tokens":24101,"output_tokens":297,"prefix_tokens":22865}

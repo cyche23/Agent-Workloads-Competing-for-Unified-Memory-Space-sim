@@ -1,0 +1,25 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-astropy__astropy-12907",
+  "tool_environment_id": "warpmatrix-swe-bench",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench",
+  "model": "openhands-1.63.1-deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench/astropy__astropy-12907",
+  "legacy_source_sha256": {
+    "trace/swe-bench/astropy__astropy-12907/trajectory.json": "f02ec54dac93a22e5a5c08ee3352312797d02cd24937145990d2b26db8f8e594",
+    "profiles/swe-bench/astropy__astropy-12907/sglang-replay/retain/timeline.json": "c169723784f3c9c0e7bccf35d2dee582e566d53b56021b0ef0b8808d091ff298",
+    "profiles/swe-bench/astropy__astropy-12907/sglang-replay/retain/memory.csv": "a427b1d44e59de3f23737d2bc7cc2225693df2bd773d3d02005ea4e6958d9fb9"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "tool_bytes",
+    "method": "SGLang 0.5.4 retain replay, tool cgroup only, elapsed from monotonic origin",
+    "source": "profiles/swe-bench/astropy__astropy-12907/sglang-replay/retain/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

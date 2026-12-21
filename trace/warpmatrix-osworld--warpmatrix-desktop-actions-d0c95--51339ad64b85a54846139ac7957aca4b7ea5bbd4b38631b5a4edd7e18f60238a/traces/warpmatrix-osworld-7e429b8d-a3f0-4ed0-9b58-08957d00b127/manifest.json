@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-osworld-7e429b8d-a3f0-4ed0-9b58-08957d00b127",
+  "tool_environment_id": "warpmatrix-osworld",
+  "agent_harness_id": "warpmatrix-desktop-actions-d0c9590",
+  "framework": "Warpmatrix desktop",
+  "environment": "osworld",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127",
+  "legacy_source_sha256": {
+    "trace/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/trajectory.json": "950f306ff80a88aeb7247ba387bed9811ee4a06cfa1196d3fe9752fc6a8fb3b0",
+    "profiles/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/sglang-replay/tools-only/tools.json": "fc0d24e70e0f2b3638fd42371b31be05e1cc2b4c550dfc573c7df70930b305e0",
+    "profiles/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/sglang-replay/tools-only/memory.csv": "9e98e3a57254f303ad16e65293956a6cd5848dcab4686fefd9826341997cecfb",
+    "profiles/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/result.json": "66cd86418c58b181ff6063710ec6a41e847dcad4e950af2ed6323704b0eb14e8",
+    "profiles/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/inference.json": "13da9b15c47790c23c2860f649923a2040005d7fb7aa616ed435548f57ca724e"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/osworld/7e429b8d-a3f0-4ed0-9b58-08957d00b127/sglang-replay/tools-only/memory.csv"
+  }
+}

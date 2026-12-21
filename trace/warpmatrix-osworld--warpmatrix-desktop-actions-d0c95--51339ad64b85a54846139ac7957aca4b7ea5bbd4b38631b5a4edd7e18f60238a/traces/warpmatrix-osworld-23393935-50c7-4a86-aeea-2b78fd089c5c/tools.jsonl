@@ -1,0 +1,2 @@
+{"request_id":"action-1","call_id":"desktop-1","name":"desktop_click","start_ns":503868408,"end_ns":1116483094}
+{"request_id":"action-2","call_id":"desktop-2","name":"desktop_double_click","start_ns":1794782241,"end_ns":2609760309}

@@ -1,0 +1,6 @@
+{"request_id":"action-1","call_id":"desktop-1","name":"desktop_right_click","start_ns":795421725,"end_ns":1498562282}
+{"request_id":"action-2","call_id":"desktop-2","name":"desktop_wait","start_ns":2584115267,"end_ns":4629238229}
+{"request_id":"action-3","call_id":"desktop-3","name":"desktop_wait","start_ns":5364693848,"end_ns":7375530423}
+{"request_id":"action-4","call_id":"desktop-4","name":"desktop_wait","start_ns":8149541234,"end_ns":10504587531}
+{"request_id":"action-5","call_id":"desktop-5","name":"desktop_wait","start_ns":11327425722,"end_ns":13480841621}
+{"request_id":"action-6","call_id":"desktop-6","name":"desktop_click","start_ns":14611895457,"end_ns":15281756393}

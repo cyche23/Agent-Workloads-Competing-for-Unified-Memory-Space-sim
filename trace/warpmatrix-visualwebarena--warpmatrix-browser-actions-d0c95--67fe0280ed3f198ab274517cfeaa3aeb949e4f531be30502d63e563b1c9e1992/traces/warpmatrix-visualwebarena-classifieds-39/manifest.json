@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-visualwebarena-classifieds-39",
+  "tool_environment_id": "warpmatrix-visualwebarena",
+  "agent_harness_id": "warpmatrix-browser-actions-d0c9590",
+  "framework": "Warpmatrix browser",
+  "environment": "visualwebarena",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/visualwebarena/classifieds-39",
+  "legacy_source_sha256": {
+    "trace/visualwebarena/classifieds-39/trajectory.json": "215ba073eec920e02f55ebb339dff327a3bcf628d08f32006c471acb59c3688a",
+    "profiles/visualwebarena/classifieds-39/sglang-replay/tools-only/tools.json": "f9beccc67ea68263dccbfa5d06f311675df1fc47f82e764dcd10d6018919efae",
+    "profiles/visualwebarena/classifieds-39/sglang-replay/tools-only/memory.csv": "d5592f08419729ca916d6a5ae7b2844e0903739b85c76acb831c404370cfaee1",
+    "profiles/visualwebarena/classifieds-39/result.json": "deefb679e0d8dee901bdfd0a74801623236222b15df35eae19a4b889ab84a066",
+    "profiles/visualwebarena/classifieds-39/inference.json": "2e392a4b87293300c9560745aa6f9faf1ba2509b783862b7609992bc9173e797"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/visualwebarena/classifieds-39/sglang-replay/tools-only/memory.csv"
+  }
+}

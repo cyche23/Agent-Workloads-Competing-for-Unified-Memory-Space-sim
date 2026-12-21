@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-astral-sh__ruff-15443",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/astral-sh__ruff-15443",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/astral-sh__ruff-15443/trajectory.json": "e956e486ac86e4b8c8b29cc32756a8b9696ac4e444f1ba060dc9679b9842357a",
+    "profiles/swe-bench-multilingual/astral-sh__ruff-15443/sglang-replay/tools-only/tools.json": "b2a4d08b0178e07605784983977824554b8a732e3fa57c62644a367048e253e5",
+    "profiles/swe-bench-multilingual/astral-sh__ruff-15443/sglang-replay/tools-only/memory.csv": "5399bfd6915c6c98690bd308c74698b6067d9f2149d6f6a777f21756a20feb6a",
+    "profiles/swe-bench-multilingual/astral-sh__ruff-15443/result.json": "366d02c8026a09b725fdce5424eb523195f237795ddf442924b6a41754b4b789"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/astral-sh__ruff-15443/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

@@ -1,0 +1,24 @@
+{
+  "class_id": "warpmatrix-swe-bench-verified--openhands-warpmatrix-trajectory---fe91a20133304f2e4b608dd46db9b2ae15003e02145f5aeb0de0bbaea39137c7",
+  "tool_environment_id": "warpmatrix-swe-bench-verified",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "model": "deepseek-flash",
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1",
+  "trace_ids": [
+    "warpmatrix-swe-bench-verified-pydata__xarray-2905",
+    "warpmatrix-swe-bench-verified-pydata__xarray-3151",
+    "warpmatrix-swe-bench-verified-pydata__xarray-3677",
+    "warpmatrix-swe-bench-verified-pydata__xarray-3993",
+    "warpmatrix-swe-bench-verified-pydata__xarray-4094",
+    "warpmatrix-swe-bench-verified-pydata__xarray-4356",
+    "warpmatrix-swe-bench-verified-pydata__xarray-6461",
+    "warpmatrix-swe-bench-verified-pydata__xarray-6599",
+    "warpmatrix-swe-bench-verified-pydata__xarray-6744",
+    "warpmatrix-swe-bench-verified-pydata__xarray-6992"
+  ],
+  "shared_prefix": {
+    "status": "exact",
+    "tokens": 3251,
+    "sha256": "16c74f1474c5609ae72ce81cd6005ce2e0ef79a95debbb2b2543fcf6f0f35b2c"
+  }
+}

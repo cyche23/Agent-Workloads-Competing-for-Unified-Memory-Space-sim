@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-immutable-js__immutable-js-2006",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "historical_error",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/immutable-js__immutable-js-2006",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/immutable-js__immutable-js-2006/trajectory.json": "ea4430fcc2e8e57ebf4bb5a26f5b2e5c34a67e7a9053390a289cd00ea320d442",
+    "profiles/swe-bench-multilingual/immutable-js__immutable-js-2006/sglang-replay/tools-only/tools.json": "dff2dcaee55fbba1231b53fb83d5afd598a7bf5acceee552e3e513e46cb3ed6c",
+    "profiles/swe-bench-multilingual/immutable-js__immutable-js-2006/sglang-replay/tools-only/memory.csv": "4a216e818417a1aec7e378f412bcb5f50a3e314687465272af8aa5098f64ea85",
+    "profiles/swe-bench-multilingual/immutable-js__immutable-js-2006/result.json": "9f5202a535c41c0c5f50039ccaeccbec9942b89609a97e2b40f136ec3b688f05"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/immutable-js__immutable-js-2006/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

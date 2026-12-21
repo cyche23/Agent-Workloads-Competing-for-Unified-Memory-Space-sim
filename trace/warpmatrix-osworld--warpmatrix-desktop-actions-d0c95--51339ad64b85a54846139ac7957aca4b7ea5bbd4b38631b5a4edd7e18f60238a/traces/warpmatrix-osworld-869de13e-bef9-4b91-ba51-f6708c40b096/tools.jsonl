@@ -1,0 +1,8 @@
+{"request_id":"action-1","call_id":"desktop-1","name":"desktop_right_click","start_ns":516230000,"end_ns":1225672074}
+{"request_id":"action-2","call_id":"desktop-2","name":"desktop_click","start_ns":2296849416,"end_ns":2958736834}
+{"request_id":"action-3","call_id":"desktop-3","name":"desktop_right_click","start_ns":3632835227,"end_ns":4556436157}
+{"request_id":"action-4","call_id":"desktop-4","name":"desktop_click","start_ns":5399562093,"end_ns":6009825578}
+{"request_id":"action-5","call_id":"desktop-5","name":"desktop_right_click","start_ns":6760453572,"end_ns":7479540140}
+{"request_id":"action-6","call_id":"desktop-6","name":"desktop_click","start_ns":8313231428,"end_ns":8916544837}
+{"request_id":"action-7","call_id":"desktop-7","name":"desktop_right_click","start_ns":9498026077,"end_ns":10174894964}
+{"request_id":"action-8","call_id":"desktop-8","name":"desktop_click","start_ns":10795857338,"end_ns":11397880553}

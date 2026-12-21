@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-webarena-shopping-141",
+  "tool_environment_id": "warpmatrix-webarena",
+  "agent_harness_id": "warpmatrix-browser-actions-d0c9590",
+  "framework": "Warpmatrix browser",
+  "environment": "webarena",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/webarena/shopping-141",
+  "legacy_source_sha256": {
+    "trace/webarena/shopping-141/trajectory.json": "80f80858991abe0000e47114621ac2aa5c560d50efefe70b781ac79a420d75d9",
+    "profiles/webarena/shopping-141/sglang-replay/tools-only/tools.json": "6f53cb99e3af5ce0f241476891d9f4acc1101e6fd7a5ba20136dd92473edfc16",
+    "profiles/webarena/shopping-141/sglang-replay/tools-only/memory.csv": "c04f6e00f5d5a80ce1f5201b7e0f6dcf18811e871e4660fac6b9a191e1c048b2",
+    "profiles/webarena/shopping-141/result.json": "d194cac6c8ab4d7f53f61f0252bd9314531b858841be52eea2a3aa4734144322",
+    "profiles/webarena/shopping-141/inference.json": "1db8cae53e7e422faa612ab063b3b3d1bf611c9d989c640fd54aa18605fa39c5"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/webarena/shopping-141/sglang-replay/tools-only/memory.csv"
+  }
+}

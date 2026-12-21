@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-php-cs-fixer__php-cs-fixer-7523",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523/trajectory.json": "2ecf7634ba763c66f53d3b7dcea9e2083a4e8376fbcfa54d3a35fad65626bc67",
+    "profiles/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523/sglang-replay/tools-only/tools.json": "004b71898572dc688df19b191e6a16f3b49af035d0c4d7add973469b491c1c65",
+    "profiles/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523/sglang-replay/tools-only/memory.csv": "bc26423a533939b85bcb92df399223f2d8910ac2e416cfd0ccc16248f530b67d",
+    "profiles/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523/result.json": "5b16636d1fbd7a5e1f188bbb2a1f100d8e0be9b90ec0503616c5d2fa04235b6d"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/php-cs-fixer__php-cs-fixer-7523/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-webarena-gitlab-557",
+  "tool_environment_id": "warpmatrix-webarena",
+  "agent_harness_id": "warpmatrix-browser-actions-d0c9590",
+  "framework": "Warpmatrix browser",
+  "environment": "webarena",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/webarena/gitlab-557",
+  "legacy_source_sha256": {
+    "trace/webarena/gitlab-557/trajectory.json": "c96bcc2081de3707f1f9261c899b9f738c0e92bd8091359df232c5c718ea0e64",
+    "profiles/webarena/gitlab-557/sglang-replay/recorded-tools/tools.json": "3c71ae06d8ed78d0bfcc5cdf700106d625c717d5f74b090aa1c8b93013026d32",
+    "profiles/webarena/gitlab-557/sglang-replay/recorded-tools/memory.csv": "3696458078cc00dbf56c43dda6e99a6cacfb7634900f5b36304c0500cb79c361",
+    "profiles/webarena/gitlab-557/result.json": "b7ee265255039aa14238314e22585f4d053219f3367af656e4eae606ce0d463d",
+    "profiles/webarena/gitlab-557/inference.json": "93782780ef5d2dd4584421c202b9dbb61da7edb100a1ebfec758cbfd9df355b1"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/webarena/gitlab-557/sglang-replay/recorded-tools/memory.csv"
+  }
+}

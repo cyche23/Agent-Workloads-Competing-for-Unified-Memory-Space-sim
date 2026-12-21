@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-multilingual-tokio-rs__tokio-4384",
+  "tool_environment_id": "warpmatrix-swe-bench-multilingual",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-multilingual",
+  "model": "openai/deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-multilingual/tokio-rs__tokio-4384",
+  "legacy_source_sha256": {
+    "trace/swe-bench-multilingual/tokio-rs__tokio-4384/trajectory.json": "1be648dd713b2514c070432f85dc54c58ff204c31b99dcf55edd2e8e0e071fe4",
+    "profiles/swe-bench-multilingual/tokio-rs__tokio-4384/sglang-replay/tools-only/tools.json": "1ce70cd762d0138adb30cc62336d81fd275f634f771e291b89f8e662fa78b89b",
+    "profiles/swe-bench-multilingual/tokio-rs__tokio-4384/sglang-replay/tools-only/memory.csv": "81408d318844dcfc2c81d99a3132e1c4180797a8e8e9af199eb7718f62154c2e",
+    "profiles/swe-bench-multilingual/tokio-rs__tokio-4384/result.json": "ab0b7d003a9266eefb2143b9a86834bbc76f8e999533c6e28c38b9e8c0e26c35"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "task cgroup (OpenHands worker and its descendant processes), original sample window",
+    "source": "profiles/swe-bench-multilingual/tokio-rs__tokio-4384/sglang-replay/tools-only/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

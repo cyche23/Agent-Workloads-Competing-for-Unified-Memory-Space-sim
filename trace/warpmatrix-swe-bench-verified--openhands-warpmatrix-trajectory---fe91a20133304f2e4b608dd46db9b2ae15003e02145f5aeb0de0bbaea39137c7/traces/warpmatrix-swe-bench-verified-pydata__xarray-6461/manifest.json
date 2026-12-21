@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-swe-bench-verified-pydata__xarray-6461",
+  "tool_environment_id": "warpmatrix-swe-bench-verified",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "framework": "OpenHands",
+  "environment": "swe-bench-verified",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/swe-bench-verified/pydata__xarray-6461",
+  "legacy_source_sha256": {
+    "trace/swe-bench-verified/pydata__xarray-6461/trajectory.json": "ccac3eca29ea28c501dbf301321b4da6e2fe2ef250a04e86819ddc3f5a5e4fbc",
+    "profiles/swe-bench-verified/pydata__xarray-6461/sglang-replay/retain/timeline.json": "351ca8589efa22cff4728cfd53541e676418ef7053ef98dfcf5ba34384773781",
+    "profiles/swe-bench-verified/pydata__xarray-6461/sglang-replay/retain/memory.csv": "d559683249cc1deb2f42cf168281590957614a1bdea52b373bc599ea015689fd",
+    "profiles/swe-bench-verified/pydata__xarray-6461/result.json": "c4823d0a75acae0a9d01c5a867c1a019bf5ae300fd87482e7dac013e0ca90469"
+  },
+  "token_count_source": "tokenizer",
+  "prefix_source": "token_match",
+  "memory": {
+    "mode": "samples",
+    "metric": "tool_bytes",
+    "method": "SGLang 0.5.4 retain replay, tool cgroup only, elapsed from monotonic origin",
+    "source": "profiles/swe-bench-verified/pydata__xarray-6461/sglang-replay/retain/memory.csv"
+  },
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1"
+}

@@ -1,0 +1,14 @@
+{
+  "class_id": "warpmatrix-swe-bench--openhands-warpmatrix-trajectory---40682c53a80ac07188bf7eeab9f74c9315fc0f22a81ec2f4995fc23dc9da2906",
+  "tool_environment_id": "warpmatrix-swe-bench",
+  "agent_harness_id": "openhands-warpmatrix-trajectory-v1",
+  "model": "openhands-1.63.1-deepseek-flash",
+  "tokenizer": "hf:/root/models/Qwen3-1.7B/origin@local#sha256=5c6edc69a78dbf5e9557b0626ba463abe96768753c891bddf48390d84679492b;warpmatrix-trajectory-v1",
+  "trace_ids": [
+    "warpmatrix-swe-bench-astropy__astropy-12907"
+  ],
+  "shared_prefix": {
+    "status": "insufficient_traces",
+    "tokens": null
+  }
+}

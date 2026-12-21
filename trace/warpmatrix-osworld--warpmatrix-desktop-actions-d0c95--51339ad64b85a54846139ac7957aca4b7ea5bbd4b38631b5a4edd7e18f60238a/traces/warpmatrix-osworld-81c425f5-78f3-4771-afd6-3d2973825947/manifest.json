@@ -1,0 +1,28 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-osworld-81c425f5-78f3-4771-afd6-3d2973825947",
+  "tool_environment_id": "warpmatrix-osworld",
+  "agent_harness_id": "warpmatrix-desktop-actions-d0c9590",
+  "framework": "Warpmatrix desktop",
+  "environment": "osworld",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/osworld/81c425f5-78f3-4771-afd6-3d2973825947",
+  "legacy_source_sha256": {
+    "trace/osworld/81c425f5-78f3-4771-afd6-3d2973825947/trajectory.json": "32f6de2c9aaae98f414f0679988c1d04710acb8fe17bc965cb1739c27575b790",
+    "profiles/osworld/81c425f5-78f3-4771-afd6-3d2973825947/sglang-replay/tools-only/tools.json": "c4dc878d88e5fde58160a2de9969bc2518332afa776ba517b1418f97dac23f01",
+    "profiles/osworld/81c425f5-78f3-4771-afd6-3d2973825947/sglang-replay/tools-only/memory.csv": "0d83a552a2360785892325c47bfc9087e3fe224185e3e8193db937e576f8b283",
+    "profiles/osworld/81c425f5-78f3-4771-afd6-3d2973825947/result.json": "3acaa4c409401bfaf5613576f3aed6ceceef075751e45092859bc9ea1206ce75",
+    "profiles/osworld/81c425f5-78f3-4771-afd6-3d2973825947/inference.json": "8d7049da17b93a5900c36c4bc4fd4bc5279689d95e8d102e5d5287f40faa0832"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "calibrated",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup; idle median and full-window maximum (active sample maximum below idle median)",
+    "source": "profiles/osworld/81c425f5-78f3-4771-afd6-3d2973825947/sglang-replay/tools-only/memory.csv",
+    "resident_bytes": 451284992,
+    "peak_bytes": 658935808
+  }
+}

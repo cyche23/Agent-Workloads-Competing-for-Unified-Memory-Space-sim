@@ -1,0 +1,6 @@
+{"request_id":"action-1","call_id":"browser-1","name":"browser_click","start_ns":801336941,"end_ns":8616727676}
+{"request_id":"action-2","call_id":"browser-2","name":"browser_click","start_ns":9434309760,"end_ns":10266910687}
+{"request_id":"action-3","call_id":"browser-3","name":"browser_click","start_ns":11057243479,"end_ns":15878906779}
+{"request_id":"action-4","call_id":"browser-4","name":"browser_click","start_ns":16596942790,"end_ns":17023360020}
+{"request_id":"action-5","call_id":"browser-5","name":"browser_click","start_ns":17861398115,"end_ns":23585684427}
+{"request_id":"action-6","call_id":"browser-6","name":"browser_click","start_ns":24235687661,"end_ns":34861711238}

@@ -1,0 +1,26 @@
+{
+  "exporter_version": "agent-trace/2.0.0",
+  "trace_id": "warpmatrix-webarena-reddit-66",
+  "tool_environment_id": "warpmatrix-webarena",
+  "agent_harness_id": "warpmatrix-browser-actions-d0c9590",
+  "framework": "Warpmatrix browser",
+  "environment": "webarena",
+  "model": "deepseek-flash",
+  "historical_status": "finished",
+  "source": "warpmatrix/trace@d0c9590 + warpmatrix/profiles@10672c8/webarena/reddit-66",
+  "legacy_source_sha256": {
+    "trace/webarena/reddit-66/trajectory.json": "d64054b3cbd3b382fd571353f5fcc98507efc3f9562cb4e6c6beec69b96e8f80",
+    "profiles/webarena/reddit-66/sglang-replay/tools-only/tools.json": "960f12f9cacc8d057a09f76fd8e6b4292345b9f39a884ee0db375a1a268c5d5a",
+    "profiles/webarena/reddit-66/sglang-replay/tools-only/memory.csv": "7944344e909af3653743a715cb6e32de9fffdd1247804a71166b8fdb38235f5c",
+    "profiles/webarena/reddit-66/result.json": "7d803836a027fe0f98a73dd0944473187496090eee4dccefb29e1a21bf402964",
+    "profiles/webarena/reddit-66/inference.json": "9324fca9a9f45c820d9010bdd582ebc5324ce70aa880c79de866d091254d2aef"
+  },
+  "token_count_source": "api_usage",
+  "prefix_source": "provider_cache_proxy",
+  "memory": {
+    "mode": "samples",
+    "metric": "cgroup v2 memory.current",
+    "method": "Live tool cgroup from first API request to last action or response, excluding setup",
+    "source": "profiles/webarena/reddit-66/sglang-replay/tools-only/memory.csv"
+  }
+}
